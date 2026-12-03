@@ -1,5 +1,6 @@
 // src/controllers/busca.controller.js
 import { prisma } from "../prisma.js";
+import { destination, distanceKm as distanciaKm, normalizePreferences, normalizePlaces } from "../services/searchLocation.js";
 
 function toStr(v) {
     return v == null ? "" : String(v);
@@ -43,17 +44,6 @@ function orderByFrom(ordenarPor) {
     return [{ criadoEm: "desc" }];
 }
 
-function distanciaKm(origem, destino) {
-    if (!origem || !destino) return null;
-    const rad = (value) => value * Math.PI / 180;
-    const dLat = rad(destino.latitude - origem.latitude);
-    const dLon = rad(destino.longitude - origem.longitude);
-    const a = Math.sin(dLat / 2) ** 2 +
-        Math.cos(rad(origem.latitude)) * Math.cos(rad(destino.latitude)) * Math.sin(dLon / 2) ** 2;
-    const km = 6371 * 2 * Math.asin(Math.sqrt(Math.min(1, a)));
-    return km;
-}
-
 export async function buscar(req, res) {
     try {
         const userId = req.usuario.id;
@@ -72,16 +62,14 @@ export async function buscar(req, res) {
             data: { boostAte: null },
         });
 
-        const usaDestino = req.query.latitude != null || req.query.longitude != null || req.query.raioKm != null;
-        const latitude = Number(req.query.latitude);
-        const longitude = Number(req.query.longitude);
-        const raioKm = Number(req.query.raioKm);
-        if (usaDestino && (!Number.isFinite(latitude) || Math.abs(latitude) > 90 || !Number.isFinite(longitude) || Math.abs(longitude) > 180 || !Number.isFinite(raioKm) || raioKm < 1 || raioKm > 500)) {
-            return res.status(400).json({ erro: "Destino ou raio de busca inválido." });
-        }
+        let point;
+        try { point = destination(req.query); }
+        catch (error) { return res.status(400).json({ erro: error.message }); }
+        const usaDestino = !!point;
+        const { latitude, longitude, raioKm } = point || {};
         let idsDestino;
         if (usaDestino) {
-            const locais = await prisma.localizacaoAproximada.findMany({});
+            const locais = await prisma.localizacaoAproximada.findMany({ where: { latitude: { gte: Math.max(-90, latitude - raioKm / 110), lte: Math.min(90, latitude + raioKm / 110) } } });
             idsDestino = locais.filter((local) => distanciaKm({ latitude, longitude }, local) <= raioKm).map((local) => local.usuarioId);
         }
 
@@ -89,7 +77,8 @@ export async function buscar(req, res) {
         const q = toStr(req.query.q).trim();
         const cidade = toStr(req.query.cidade).trim();
         const estado = toStr(req.query.estado).trim().toUpperCase();
-        const genero = toStr(req.query.genero).trim();
+        const rawGender = toStr(req.query.genero).trim();
+        const genero = ({ M: "MASCULINO", F: "FEMININO" })[rawGender] || rawGender;
 
         let idadeMin = toInt(req.query.idadeMin, null);
         let idadeMax = toInt(req.query.idadeMax, null);
@@ -257,19 +246,34 @@ export async function buscar(req, res) {
 }
 
 export async function preferencias(req, res) {
-    return res.json({
-        q: "",
-        cidade: "",
-        estado: "",
-        genero: "Qualquer",
-        idadeMin: 18,
-        idadeMax: 99,
-        somenteComFoto: false,
-        somenteVerificados: false,
-        ordenarPor: "recent",
-    });
+    try {
+        const stored = await prisma.preferenciaBusca.findUnique({ where: { usuarioId: req.usuario.id } });
+        return res.json(stored ? { ...stored, genero: stored.generoAlvo === "QUALQUER" ? "Qualquer" : stored.generoAlvo || "Qualquer" } : { ...normalizePreferences(), genero: "Qualquer" });
+    } catch { return res.status(500).json({ erro: "Não foi possível carregar as preferências." }); }
 }
-
 export async function salvarPreferencias(req, res) {
-    return res.json({ ok: true });
+    let data;
+    try { data = normalizePreferences(req.body); }
+    catch (error) { return res.status(400).json({ erro: error.message }); }
+    try {
+        const saved = await prisma.preferenciaBusca.upsert({ where: { usuarioId: req.usuario.id }, create: { usuarioId: req.usuario.id, ...data }, update: data });
+        return res.json({ ...saved, genero: saved.generoAlvo === "QUALQUER" ? "Qualquer" : saved.generoAlvo, ok: true });
+    } catch { return res.status(500).json({ erro: "Não foi possível salvar as preferências." }); }
+}
+const placeCache = new Map();
+export async function buscarDestinos(req, res) {
+    const q = String(req.query.q || '').trim();
+    if (q.length < 2 || q.length > 120) return res.status(400).json({ erro: "Informe uma cidade ou país (2 a 120 caracteres)." });
+    const cached = placeCache.get(q.toLowerCase());
+    if (cached && cached.until > Date.now()) return res.json({ data: cached.data });
+    try {
+        const url = new URL('/api/', process.env.GEOCODING_URL || 'https://photon.komoot.io');
+        url.searchParams.set('q', q); url.searchParams.set('limit', '6');
+        const result = await fetch(url, { signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'DesejoProibido/1.0 destination-search' } });
+        if (!result.ok) throw new Error('provider');
+        const data = normalizePlaces(await result.json());
+        if (placeCache.size >= 300) placeCache.delete(placeCache.keys().next().value);
+        placeCache.set(q.toLowerCase(), { data, until: Date.now() + 300000 });
+        return res.json({ data });
+    } catch { return res.status(503).json({ erro: "Busca de cidades indisponível. Tente novamente ou escolha no mapa." }); }
 }

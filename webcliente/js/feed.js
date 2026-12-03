@@ -1,4 +1,5 @@
 import { apiFetch, logout } from "./api.js";
+import { mapDocument } from "./mapDocument.js";
 
 const card = document.getElementById("card");
 const msg = document.getElementById("msg");
@@ -10,6 +11,31 @@ const fotoModalBackdrop = document.getElementById("fotoModalBackdrop");
 
 let fila = [];
 let atual = null;
+let destination = null;
+let recentPlaces = [];
+let feedRequest = 0;
+const placeError = text => { document.getElementById('fDestinoErro').textContent = text; };
+const placeMap = document.getElementById('fMapa');
+function renderPlaces() {
+  document.getElementById('fDestinoSelecionado').textContent = destination ? `Destino: ${destination.destino}` : 'Sem destino selecionado';
+  document.getElementById('fRemoverDestino').hidden = !destination;
+  document.getElementById('fRaio').disabled = !destination;
+  const recent = document.getElementById('fRecentes'); recent.replaceChildren();
+  if (recentPlaces.length) { const label = document.createElement('p'); label.textContent = 'Destinos recentes'; recent.append(label); }
+  for (const place of recentPlaces) { const btn = document.createElement('button'); btn.className = 'btn btn-ghost'; btn.textContent = `${place.destino} · ${place.raioKm || 50} km`; btn.onclick = () => choosePlace(place); recent.append(btn); }
+  if (!placeMap.hidden) placeMap.srcdoc = mapDocument(destination?.latitude, destination?.longitude, Number(document.getElementById('fRaio').value), !!destination);
+}
+function choosePlace(place) {
+  destination = { ...place, raioKm: place.raioKm || Number(document.getElementById('fRaio').value) };
+  document.getElementById('fRaio').value = String(destination.raioKm);
+  if (fCidade) fCidade.value = ''; if (fEstado) fEstado.value = '';
+  document.getElementById('fDestinosResultados').replaceChildren(); placeError(''); renderPlaces();
+}
+window.addEventListener('message', event => {
+  if (event.source !== placeMap?.contentWindow) return;
+  try { const p = JSON.parse(event.data); if (p.type === 'destination' && Number.isFinite(p.latitude) && Math.abs(p.latitude) <= 90 && Number.isFinite(p.longitude) && Math.abs(p.longitude) <= 180) choosePlace({ latitude: p.latitude, longitude: p.longitude, destino: `Destino no mapa (${p.latitude.toFixed(2)}, ${p.longitude.toFixed(2)})` }); } catch {}
+});
+
 
 // sair
 document.getElementById("btnSair").onclick = logout;
@@ -128,6 +154,8 @@ function getFiltrosAtual() {
 
   return {
     q: safe(fQ?.value).trim(),
+    ...(destination ? { ...destination, raioKm: Number(document.getElementById('fRaio').value) } : {}),
+    destinosRecentes: recentPlaces,
     cidade: safe(fCidade?.value).trim(),
     estado: safe(fEstado?.value).trim(),
     genero: safe(fGenero?.value || "QUALQUER").trim(),
@@ -141,6 +169,7 @@ function getFiltrosAtual() {
 
 function montarQuery(f) {
   const qs = new URLSearchParams();
+  if (f.latitude != null) { qs.set('latitude', f.latitude); qs.set('longitude', f.longitude); qs.set('raioKm', f.raioKm); }
   if (f.q) qs.set("q", f.q);
   if (f.cidade) qs.set("cidade", f.cidade);
   if (f.estado) qs.set("estado", f.estado);
@@ -162,6 +191,7 @@ function renderResumoFiltros() {
 
   chips.push(f.ordenarPor === "boost" ? "Boost" : "Recentes");
 
+  if (f.destino) chips.push(`${f.destino} · ${f.raioKm} km`);
   if (f.q) chips.push(`Busca: ${f.q}`);
   if (f.cidade) chips.push(`Cidade: ${f.cidade}`);
   if (f.estado) chips.push(`UF: ${f.estado}`);
@@ -183,7 +213,7 @@ function renderResumoFiltros() {
   const rest = chips.length - show.length;
 
   filtrosResumo.innerHTML = `
-    ${show.map(c => `<span class="fchip">${c}</span>`).join("")}
+    ${show.map(c => `<span class="fchip">${c.replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]))}</span>`).join("")}
     ${rest > 0 ? `<span class="fchip muted">+${rest}</span>` : ""}
   `;
 }
@@ -420,9 +450,14 @@ async function carregarPreferencias() {
   try {
     const pref = await apiFetch("/busca/preferencias");
 
+    destination = pref.latitude != null && pref.longitude != null ? { destino: pref.destino, latitude: pref.latitude, longitude: pref.longitude, raioKm: pref.raioKm } : null;
+    recentPlaces = pref.destinosRecentes || [];
+    if (fQ) fQ.value = pref.q || '';
+    if (destination) document.getElementById('fRaio').value = String(destination.raioKm);
+    renderPlaces();
     if (fCidade) fCidade.value = pref.cidade || "";
     if (fEstado) fEstado.value = pref.estado || "";
-    if (fGenero) fGenero.value = pref.generoAlvo || "QUALQUER";
+    if (fGenero) fGenero.value = ({MASCULINO:"M", FEMININO:"F"})[pref.generoAlvo] || pref.generoAlvo?.toUpperCase() || "QUALQUER";
     if (fIdadeMin) fIdadeMin.value = pref.idadeMin ?? "";
     if (fIdadeMax) fIdadeMax.value = pref.idadeMax ?? "";
     if (fSomenteVerificado) fSomenteVerificado.checked = !!pref.somenteVerificados;
@@ -436,6 +471,7 @@ async function carregarPreferencias() {
 }
 
 async function carregarComFiltros() {
+  const request = ++feedRequest;
   setMsg("");
   const filtros = getFiltrosAtual();
   const qs = montarQuery(filtros);
@@ -444,13 +480,14 @@ async function carregarComFiltros() {
     setMsg("Carregando...");
     const r = await apiFetch(`/busca${qs ? `?${qs}` : ""}`);
 
+    if (request !== feedRequest) return;
     fila = Array.isArray(r) ? r : (r?.data || []);
     setMsg("");
     proximo();
 
     renderResumoFiltros();
   } catch (e) {
-    setMsg(e.message || "Erro ao carregar feed");
+    if (request === feedRequest) { fila = []; atual = null; render(null); setMsg(e.message || "Erro ao carregar feed"); }
   }
 }
 
@@ -534,57 +571,52 @@ document.getElementById("btnVirarPremium")?.addEventListener("click", () => {
 });
 
 // ======== eventos filtros ========
-btnAplicarFiltros?.addEventListener("click", async () => {
-  await carregarComFiltros();
-  toast("Filtros aplicados");
-  closeFiltros();
-});
-
-btnSalvarPrefs?.addEventListener("click", async () => {
-  try {
-    const f = getFiltrosAtual();
-
-    await apiFetch("/busca/preferencias", {
-      method: "PUT",
-      body: {
-        idadeMin: f.idadeMin ?? 18,
-        idadeMax: f.idadeMax ?? 99,
-        cidade: f.cidade || null,
-        estado: f.estado || null,
-        generoAlvo: f.genero || "QUALQUER",
-        somenteVerificados: f.somenteVerificados,
-        somenteComFoto: f.somenteComFoto,
-        ordenarPor: f.ordenarPor || "recent",
-      },
-    });
-
-    toast("Preferências salvas ✅");
-    renderResumoFiltros();
-    closeFiltros();
-  } catch (e) {
-    alert("Erro ao salvar preferências: " + (e.message || e));
+async function persistFilters() {
+  const f = getFiltrosAtual();
+  if (destination) {
+    recentPlaces = [{ ...destination, raioKm: f.raioKm }, ...recentPlaces.filter(p => Math.abs(p.latitude - destination.latitude) > 0.001 || Math.abs(p.longitude - destination.longitude) > 0.001)].slice(0, 5);
   }
+  await apiFetch('/busca/preferencias', { method: 'PUT', body: { ...f, destinosRecentes: recentPlaces, idadeMin: f.idadeMin ?? 18, idadeMax: f.idadeMax ?? 99 } });
+  renderPlaces();
+}
+async function applySavedFilters() {
+  try { await persistFilters(); await carregarComFiltros(); toast('Preferências aplicadas'); closeFiltros(); }
+  catch (e) { placeError(e.message || 'Não foi possível salvar as preferências.'); }
+}
+btnAplicarFiltros?.addEventListener('click', applySavedFilters);
+btnSalvarPrefs?.addEventListener('click', applySavedFilters);
+btnLimparFiltros?.addEventListener('click', async () => {
+  destination = null;
+  if (fQ) fQ.value = ''; if (fCidade) fCidade.value = ''; if (fEstado) fEstado.value = '';
+  if (fIdadeMin) fIdadeMin.value = '18'; if (fIdadeMax) fIdadeMax.value = '99';
+  if (fGenero) fGenero.value = 'QUALQUER'; if (fSomenteFoto) fSomenteFoto.checked = false;
+  if (fSomenteVerificado) fSomenteVerificado.checked = false; if (fOrdenar) fOrdenar.value = 'recent';
+  await applySavedFilters();
 });
-
-btnLimparFiltros?.addEventListener("click", async () => {
-  if (fQ) fQ.value = "";
-  if (fCidade) fCidade.value = "";
-  if (fEstado) fEstado.value = "";
-  if (fIdadeMin) fIdadeMin.value = "";
-  if (fIdadeMax) fIdadeMax.value = "";
-  if (fGenero) fGenero.value = "QUALQUER";
-  if (fSomenteFoto) fSomenteFoto.checked = false;
-  if (fSomenteVerificado) fSomenteVerificado.checked = false;
-  if (fOrdenar) fOrdenar.value = "recent";
-
-  await carregarComFiltros();
-  toast("Filtros limpos");
-});
+for (const field of [fCidade, fEstado]) field?.addEventListener('input', () => { destination = null; renderPlaces(); });
+document.getElementById('fRemoverDestino').onclick = () => { destination = null; renderPlaces(); };
+document.getElementById('fRaio').onchange = () => { if (destination) destination.raioKm = Number(document.getElementById('fRaio').value); renderPlaces(); };
+document.getElementById('fMapaToggle').onclick = () => { placeMap.hidden = !placeMap.hidden; renderPlaces(); };
+document.getElementById('fBuscarDestino').onclick = async event => {
+  const btn = event.currentTarget; btn.disabled = true; placeError('Buscando...');
+  const results = document.getElementById('fDestinosResultados'); results.replaceChildren();
+  try {
+    const q = document.getElementById('fDestinoBusca').value.trim();
+    const result = await apiFetch('/busca/destinos?q=' + encodeURIComponent(q));
+    for (const place of result.data || []) { const item = document.createElement('button'); item.className = 'btn btn-ghost'; item.textContent = place.destino; item.onclick = () => choosePlace(place); results.append(item); }
+    placeError(result.data?.length ? '' : 'Destino não encontrado.');
+  } catch (e) { placeError(e.message || 'Busca indisponível. Escolha no mapa.'); }
+  finally { btn.disabled = false; }
+};
+document.getElementById('fLocalAtual').onclick = () => {
+  if (!navigator.geolocation) return placeError('Localização indisponível. Escolha uma cidade.');
+  navigator.geolocation.getCurrentPosition(p => choosePlace({ destino: 'Minha localização', latitude: p.coords.latitude, longitude: p.coords.longitude }), () => placeError('Permita a localização ou escolha no mapa.'), { timeout: 15000 });
+};
 
 // Enter na busca
 fQ?.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
-    carregarComFiltros().then(() => closeFiltros());
+    applySavedFilters();
   }
 });
 
