@@ -54,6 +54,13 @@ const saldoCreditosEl = document.getElementById("saldoCreditos");
 // Modal presentes
 const giftOverlay = document.getElementById("giftOverlay");
 const giftClose = document.getElementById("giftClose");
+const giftSend = document.getElementById("giftSend");
+const giftBalance = document.getElementById("giftBalance");
+const giftFeedback = document.getElementById("giftFeedback");
+let selectedGiftId = null;
+let giftSending = false;
+let giftError = "";
+let giftReturnFocus = null;
 const giftList = document.getElementById("giftList");
 
 // Quick gifts
@@ -700,7 +707,9 @@ function garantirAcoesChat() {
 }
 
 function openTransferModal() {
-
+    if (giftSending) return;
+    giftReturnFocus = document.activeElement;
+    if (giftOverlay) giftOverlay.dataset.mode = "transfer";
     if (!giftOverlay || !giftList) return;
 
     giftOverlay?.classList.add("show");
@@ -965,16 +974,26 @@ function buildMessagesHash(items) {
 
 // presentes modal
 function openGiftModal() {
+    giftReturnFocus = document.activeElement;
+    if (giftOverlay) giftOverlay.dataset.mode = "gifts";
+    const title = giftOverlay?.querySelector(".dp-modal-title");
+    if (title) title.textContent = "Enviar presente";
+    updateGiftSelection();
     giftOverlay?.classList.add("show");
     giftOverlay?.setAttribute("aria-hidden", "false");
     document.body.classList.add("no-scroll");
+    requestAnimationFrame(() => giftClose?.focus());
 }
-function closeGiftModal() {
+function closeGiftModal(force = false) {
+    if (giftSending && !force) return;
+    if (giftOverlay?.contains(document.activeElement)) document.activeElement.blur();
     giftOverlay?.classList.remove("show");
     giftOverlay?.setAttribute("aria-hidden", "true");
     document.body.classList.remove("no-scroll");
+    if (giftReturnFocus && document.contains(giftReturnFocus)) giftReturnFocus.focus();
+    else btnGift?.focus();
 }
-giftClose?.addEventListener("click", closeGiftModal);
+giftClose?.addEventListener("click", () => closeGiftModal());
 giftOverlay?.addEventListener("click", (e) => {
     if (e.target === giftOverlay) closeGiftModal();
 });
@@ -998,6 +1017,7 @@ function setCreditWallInfo({ custoCreditos, saldoCreditos }) {
     state.saldoCreditos = Number(saldoCreditos || 0);
     if (unlockCost) unlockCost.textContent = `${state.custoChat} créditos`;
     if (saldoCreditosEl) saldoCreditosEl.textContent = `${state.saldoCreditos}`;
+    if (giftOverlay?.classList.contains("show") && giftOverlay.dataset.mode === "gifts") updateGiftSelection();
 }
 
 function applyChatLockUI() {
@@ -1711,16 +1731,8 @@ btnGift?.addEventListener("click", async () => {
         return;
     }
 
-    if (!state.premiumAtivo) {
-        if (paywall) {
-            paywall.hidden = false;
-            paywall.style.display = "flex";
-        }
-        return;
-    }
-
-    await carregarPresentes();
     openGiftModal();
+    await carregarPresentes();
 });
 
 function openImageViewer(src) {
@@ -1799,54 +1811,65 @@ function renderQuickGifts(itens = []) {
     }).join("");
 }
 
-async function carregarPresentes() {
-    giftList.innerHTML = "Carregando...";
-
-    try {
-        const itens = await garantirPresentesCache();
-
-        renderQuickGifts(itens);
-
-        if (!itens.length) {
-            giftList.innerHTML = `<div class="muted">Nenhum presente cadastrado.</div>`;
-            return;
-        }
-
-        giftList.innerHTML = itens.map((p) => {
-            const custo = Number(p.custoCreditos || 0);
-            const saldo = Number(state.saldoCreditos || 0);
-            const disabled = custo > saldo;
-
-            const img = p.imagemUrl || `/assets/presentes/${p.slug || "presente"}.png`;
-
-            return `
-                <button class="dp-gift" data-id="${p.id}" ${disabled ? "disabled" : ""} type="button">
-                    <img class="gift-icon" src="${img}" alt="${escapeHtml(p.nome)}">
-                    <div>
-                        <span class="sub">${custo} créditos</span>
-                    </div>
-                </button>
-            `;
-        }).join("");
-
-        [...giftList.querySelectorAll("button[data-id]")].forEach((btn) => {
-            btn.addEventListener("click", async () => {
-                const presenteId = btn.getAttribute("data-id");
-                if (!presenteId || btn.disabled) return;
-
-                try {
-                    btn.disabled = true;
-                    await enviarPresente(presenteId);
-                } finally {
-                    btn.disabled = false;
-                }
-            });
-        });
-    } catch (e) {
-        if (enforcePremiumFromError(e)) return;
-        giftList.innerHTML = `<div class="muted">Erro: ${escapeHtml(e.message || "erro ao carregar presentes")}</div>`;
+function updateGiftSelection(error) {
+    if (error !== undefined) giftError = error;
+    error = giftError;
+    const gift = (state.presentesCache || []).find((p) => String(p.id) === selectedGiftId);
+    const affordable = !!gift && Number(gift.custoCreditos || 0) <= Number(state.saldoCreditos || 0);
+    giftList?.querySelectorAll(".dp-gift").forEach((button) => {
+        const selected = button.dataset.id === selectedGiftId;
+        button.classList.toggle("selected", selected);
+        button.setAttribute("aria-pressed", String(selected));
+        button.disabled = giftSending;
+    });
+    if (giftBalance) giftBalance.textContent = `${Number(state.saldoCreditos || 0).toLocaleString("pt-BR")} créditos`;
+    if (giftSend) {
+        giftSend.disabled = giftSending || !gift || !affordable || !state.chatLiberado;
+        giftSend.textContent = giftSending ? "Enviando…" : "🎁 Enviar presente";
+    }
+    if (giftClose) giftClose.disabled = giftSending;
+    if (giftFeedback) {
+        giftFeedback.textContent = error || (!state.chatLiberado ? "Libere seu acesso ao chat para presentear." : gift && !affordable ? "Saldo insuficiente para este presente." : gift ? `Presente selecionado · ${Number(gift.custoCreditos || 0).toLocaleString("pt-BR")} créditos` : "Selecione um presente para continuar.");
+        giftFeedback.classList.toggle("error", !!error || (!!gift && !affordable));
     }
 }
+async function carregarPresentes() {
+    selectedGiftId = null;
+    giftList.innerHTML = '<div class="gift-empty">Carregando presentes…</div>';
+    updateGiftSelection("");
+    try {
+        const itens = await garantirPresentesCache();
+        renderQuickGifts(itens);
+        if (!itens.length) { giftList.innerHTML = '<div class="gift-empty">Nenhum presente disponível no momento.</div>'; return; }
+        giftList.innerHTML = itens.map((p) => {
+            const custo = Number(p.custoCreditos || 0);
+            const img = p.imagemUrl || `/assets/presentes/${p.slug || "presente"}.png`;
+            return `<button class="dp-gift" data-id="${escapeHtml(String(p.id))}" aria-pressed="false" aria-label="${escapeHtml(p.nome || "Presente")}, ${custo} créditos" type="button">
+                <img class="gift-icon" src="${escapeHtml(img)}" alt="${escapeHtml(p.nome || "Presente")}">
+                <span class="gift-price">💎 ${custo.toLocaleString("pt-BR")}</span><span class="gift-check" aria-hidden="true">✓</span>
+            </button>`;
+        }).join("");
+        giftList.querySelectorAll(".dp-gift").forEach((button) => button.addEventListener("click", () => {
+            if (giftSending) return;
+            selectedGiftId = button.dataset.id;
+            updateGiftSelection("");
+        }));
+        updateGiftSelection();
+    } catch (error) {
+        giftList.innerHTML = '<div class="gift-empty">Não foi possível carregar os presentes.<button type="button" id="giftRetry">Tentar novamente</button></div>';
+        document.getElementById("giftRetry")?.addEventListener("click", () => { state.presentesCache = null; void carregarPresentes(); });
+        updateGiftSelection(error?.message || "Tente novamente.");
+    }
+}
+giftSend?.addEventListener("click", async () => {
+    if (giftSending || giftSend.disabled || !selectedGiftId) return;
+    const id = selectedGiftId;
+    giftSending = true; updateGiftSelection("");
+    let error = "";
+    try { await enviarPresente(id); }
+    catch (failure) { error = failure?.message || "Não foi possível enviar o presente."; await atualizarStatusChat(); }
+    finally { giftSending = false; updateGiftSelection(error); }
+});
 
 quickGiftsBar?.addEventListener("click", async (e) => {
     const btn = e.target.closest(".quickGiftBtn");
@@ -1879,32 +1902,15 @@ quickGiftsBar?.addEventListener("click", async (e) => {
 });
 
 async function enviarPresente(presenteId) {
-    try {
-        const r = await apiFetch(API.enviarPresente, {
-            method: "POST",
-            body: { conversaId: state.conversaId, presenteId },
-        });
-
-        if (typeof r?.saldoCreditos === "number") {
-            state.saldoCreditos = Number(r.saldoCreditos);
-            if (minutosPill) minutosPill.textContent = `💰 Créditos: ${state.saldoCreditos}`;
-            if (saldoCreditosEl) saldoCreditosEl.textContent = `${state.saldoCreditos}`;
-        }
-
-        closeGiftModal();
-        await carregarMensagens({ forceRender: true });
-
-        return r;
-    } catch (e) {
-        if (e?.status === 402 && e?.data?.code === "SALDO_INSUFICIENTE") {
-            alert("Saldo insuficiente pra enviar esse presente.");
-            return;
-        }
-
-        if (enforcePremiumFromError(e)) return;
-
-        alert("Erro ao enviar presente: " + (e?.message || "erro"));
+    const r = await apiFetch(API.enviarPresente, { method: "POST", body: { conversaId: state.conversaId, presenteId } });
+    if (typeof r?.saldoCreditos === "number") {
+        state.saldoCreditos = r.saldoCreditos;
+        if (minutosPill) minutosPill.textContent = `💰 Créditos: ${state.saldoCreditos}`;
+        if (saldoCreditosEl) saldoCreditosEl.textContent = `${state.saldoCreditos}`;
     }
+    closeGiftModal(true);
+    await carregarMensagens({ forceRender: true });
+    return r;
 }
 
 // ==============================
