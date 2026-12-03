@@ -1,3 +1,4 @@
+import { creatorSummary, CREATOR_EARNING_ORIGINS } from "../services/creatorSummary.js";
 import { prisma } from "../prisma.js";
 import { creatorCanBroadcast, idadeEmAnos, isAdult, isFemaleGender } from "../utils/creator.js";
 import {
@@ -9,8 +10,8 @@ import {
 
 const ALLOWED_PIX_TYPES = new Set(["CPF", "CNPJ", "EMAIL", "TELEFONE", "ALEATORIA"]);
 
-async function getCreatorUser(userId) {
-  return prisma.usuario.findUnique({
+async function getCreatorUser(userId, db = prisma) {
+  return db.usuario.findUnique({
     where: { id: userId },
     select: {
       id: true,
@@ -108,79 +109,32 @@ export async function solicitarAprovacaoCriadora(req, res) {
 export async function financeiroCriadora(req, res) {
   try {
     const userId = req.usuario.id;
-    const u = await getCreatorUser(userId);
-    if (!u) return res.status(404).json({ erro: "Usuário não encontrado" });
-    if (!u.ativo || !isFemaleGender(u.perfil?.genero) || !isAdult(u.perfil?.nascimento)) {
-      return res.status(403).json({ erro: "Área da Criadora disponível para perfis femininos maiores de 18 anos." });
-    }
-
-    const liveOrigins = ["LIVE_MINUTO", "LIVE_PRESENTE_RECEBIDO", "LIVE_GORJETA_RECEBIDA", "LIVE", "CHAT_PRESENTE_RECEBIDO"];
-    const [ganhos, saques, lives, topRaw] = await Promise.all([
-      prisma.walletTx.aggregate({
-        where: { userId, tipo: { in: ["CREDIT", "CREDITO"] }, origem: { in: liveOrigins } },
-        _sum: { valor: true },
-        _count: { id: true },
-      }),
-      prisma.creatorPayoutRequest.findMany({
-        where: { userId },
-        orderBy: { solicitadoEm: "desc" },
-        take: 20,
-      }),
-      prisma.live.findMany({
-        where: { hostId: userId },
-        orderBy: { criadaEm: "desc" },
-        take: 10,
-        select: {
-          id: true,
-          titulo: true,
-          status: true,
-          criadaEm: true,
-          encerradaEm: true,
-          metaCreditos: true,
-          _count: { select: { liveViewers: true } },
-        },
-      }),
-      prisma.giftCredito.groupBy({
-        by: ["remetenteId"],
-        where: { destinatarioId: userId, refTipo: { in: ["LIVE", "CHAT"] } },
-        _sum: { valor: true },
-        orderBy: { _sum: { valor: "desc" } },
-        take: 5,
-      }),
-    ]);
-
-    const ids = topRaw.map((x) => x.remetenteId);
-    const supporters = ids.length ? await prisma.usuario.findMany({
-      where: { id: { in: ids } },
-      select: { id: true, perfil: { select: { nome: true } } },
-    }) : [];
-    const byId = new Map(supporters.map((x) => [x.id, x]));
-
-    return res.json({
-      creatorStatus: u.creatorStatus,
-      podeTransmitir: creatorCanBroadcast(u),
-      carteira: {
-        disponivel: Number(u.wallet?.saldoCreditos || 0),
-        bloqueado: Number(u.wallet?.saldoBloqueado || 0),
-        total: Number(u.wallet?.saldoCreditos || 0) + Number(u.wallet?.saldoBloqueado || 0),
-      },
-      ganhos: {
-        creditos: Number(ganhos?._sum?.valor || 0),
-        eventos: Number(ganhos?._count?.id || 0),
-        valorCentavosEstimado: creditsToCentavos(ganhos?._sum?.valor || 0),
-      },
-      configuracao: publicFinanceConfig(),
-      saques,
-      lives: lives.map((l) => ({ ...l, totalViewers: l._count.liveViewers, _count: undefined })),
-      topApoiadores: topRaw.map((row) => ({
-        userId: row.remetenteId,
-        nome: byId.get(row.remetenteId)?.perfil?.nome || "Usuário",
-        creditos: Number(row._sum?.valor || 0),
-      })),
-    });
-  } catch (e) {
-    return res.status(500).json({ erro: "Erro ao carregar financeiro da criadora", detalhe: e.message });
-  }
+    const now = new Date();
+    const data = await prisma.$transaction(async tx => {
+      const u = await getCreatorUser(userId, tx);
+      if (!u) throw Object.assign(new Error('Usuário não encontrado'), { status:404 });
+      if (!u.ativo || !isFemaleGender(u.perfil?.genero) || !isAdult(u.perfil?.nascimento)) throw Object.assign(new Error('Área da Criadora disponível para perfis femininos maiores de 18 anos.'), { status:403 });
+      const [groups, fees, recent, saques, lives, topRaw] = await Promise.all([
+        tx.walletTx.groupBy({ by:['origem'], where:{ userId, tipo:{ in:['CREDIT','CREDITO'] }, origem:{ in:CREATOR_EARNING_ORIGINS } }, _sum:{ valor:true }, _count:{ id:true } }),
+        tx.platformRevenue.groupBy({ by:['origem'], where:{ creatorId:userId, origem:{ in:CREATOR_EARNING_ORIGINS } }, _sum:{ valorCreditos:true } }),
+        tx.walletTx.findMany({ where:{ userId, tipo:{ in:['CREDIT','CREDITO'] }, origem:{ in:CREATOR_EARNING_ORIGINS }, criadoEm:{ gte:new Date(now.getTime()-8*86400000) } }, select:{ valor:true, criadoEm:true } }),
+        tx.creatorPayoutRequest.findMany({ where:{ userId }, orderBy:{ solicitadoEm:'desc' }, take:20 }),
+        tx.live.findMany({ where:{ hostId:userId }, orderBy:{ criadaEm:'desc' }, take:10, select:{ id:true,titulo:true,status:true,criadaEm:true,encerradaEm:true,metaCreditos:true,_count:{select:{liveViewers:true}} } }),
+        tx.giftCredito.groupBy({ by:['remetenteId'], where:{ destinatarioId:userId,refTipo:{in:['LIVE','CHAT']} }, _sum:{valor:true},orderBy:{_sum:{valor:'desc'}},take:5 }),
+      ]);
+      const supporters = topRaw.length ? await tx.usuario.findMany({ where:{id:{in:topRaw.map(row=>row.remetenteId)}},select:{id:true,perfil:{select:{nome:true}}} }) : [];
+      const byId = new Map(supporters.map(row=>[row.id,row]));
+      const disponivel = Number(u.wallet?.saldoCreditos || 0), bloqueado = Number(u.wallet?.saldoBloqueado || 0);
+      return {
+        creatorStatus:u.creatorStatus,podeTransmitir:creatorCanBroadcast(u),
+        carteira:{ disponivel,bloqueado,total:disponivel+bloqueado,disponivelCentavos:creditsToCentavos(disponivel),bloqueadoCentavos:creditsToCentavos(bloqueado) },
+        ...creatorSummary(groups,fees,recent,now), configuracao:publicFinanceConfig(),saques,
+        lives:lives.map(l=>({...l,totalViewers:l._count.liveViewers,_count:undefined})),
+        topApoiadores:topRaw.map(row=>({userId:row.remetenteId,nome:byId.get(row.remetenteId)?.perfil?.nome||'Usuário',creditos:Number(row._sum?.valor||0)})),
+      };
+    }, { isolationLevel:'RepeatableRead' });
+    return res.json(data);
+  } catch (e) { return res.status(e.status || 500).json({ erro:e.status ? e.message : 'Erro ao carregar financeiro da criadora' }); }
 }
 
 export async function solicitarSaque(req, res) {

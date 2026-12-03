@@ -422,10 +422,12 @@ export async function presentearLive(req, res) {
       presente: presente ? { id: presente.id, nome: presente.nome, imagemUrl: presente.imagemUrl, custoCreditos: valor } : null,
       criadoEm: new Date().toISOString(),
     };
-    const io = req.app.get("io");
-    io?.to(liveRoom(liveId)).emit("live:gift", evento);
-    io?._dp?.emitToUser(userId, "wallet:update", { saldoCreditos: result.saldoRemetente });
-    io?._dp?.emitToUser(live.hostId, "wallet:update", { saldoCreditos: result.saldoHost });
+    try {
+      const io = req.app.get("io");
+      io?.to(liveRoom(liveId)).emit("live:gift", evento);
+      io?._dp?.emitToUser(userId, "wallet:update", { saldoCreditos: result.saldoRemetente });
+      io?._dp?.emitToUser(live.hostId, "wallet:update", { saldoCreditos: result.saldoHost });
+    } catch { /* A transação já foi confirmada; a tela pode atualizar pela API. */ }
     return res.json({ ok: true, evento, saldoCreditos: result.saldoRemetente, hostSaldoCreditos: result.saldoHost });
   } catch (e) {
     if (e?.code === "SALDO_INSUFICIENTE") return res.status(402).json({ code: "SALDO_INSUFICIENTE", erro: "Saldo insuficiente para enviar este presente/gorjeta", saldoCreditos: Number(e?.saldoCreditos || 0) });

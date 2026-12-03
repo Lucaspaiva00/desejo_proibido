@@ -29,14 +29,13 @@ Antes do primeiro `db push` em produção, faça backup do PostgreSQL com a ferr
 Todas têm defaults, mas podem ser definidas no `.env` da VPS:
 
 ```env
-LIVE_PLATFORM_FEE_PERCENT=40
 CREATOR_CREDITO_VALOR_CENTAVOS=1
 CREATOR_MIN_SAQUE_CREDITOS=5000
 CREATOR_MAX_SAQUE_CREDITOS=10000000
 LIVE_MAX_META_CREDITOS=100000000
 ```
 
-- `LIVE_PLATFORM_FEE_PERCENT`: percentual retido pela plataforma nos ganhos de live.
+- A divisão de presentes de chat e lives é fixa: 60% criadora / 40% plataforma. `LIVE_PLATFORM_FEE_PERCENT` é legado e não altera mais a regra.
 - `CREATOR_CREDITO_VALOR_CENTAVOS`: conversão usada para o valor estimado/saque.
 - `CREATOR_MIN_SAQUE_CREDITOS`: mínimo de créditos para solicitar saque.
 - `CREATOR_MAX_SAQUE_CREDITOS`: teto por solicitação.
@@ -45,7 +44,7 @@ LIVE_MAX_META_CREDITOS=100000000
 ## Mercado Pago e presentes de live
 
 - Configure `MP_ACCESS_TOKEN` com a credencial de produção da conta Mercado Pago vinculada ao CNPJ e confira `APP_URL`, `WEB_URL` e `MP_WEBHOOK_SECRET` no ambiente da API.
-- Se `LIVE_PLATFORM_FEE_PERCENT` já estiver definido no ambiente, atualize para `40` para aplicar o repasse de 60% para a criadora.
+- Não é necessário alterar `LIVE_PLATFORM_FEE_PERCENT`: a API aplica 60%/40% mesmo que o ambiente antigo ainda contenha outro percentual.
 
 ## Segurança
 
