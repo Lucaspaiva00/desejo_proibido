@@ -10,7 +10,8 @@
     "studio": "npx prisma studio",
     "migrate": "npx prisma migrate dev",
     "generate": "npx prisma generate",
-    "format": "npx prisma format"
+    "format": "npx prisma format",
+    "recebimentos:verificar": "node scripts/verificar-recebimentos.js"
   },
   "author": "Lucas Paiva",
   "license": "ISC",

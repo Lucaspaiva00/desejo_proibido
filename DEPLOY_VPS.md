@@ -60,3 +60,16 @@ node scripts/backfill-existing-creators.js
 ```
 
 O script aprova somente contas femininas, 18+, que já possuíam histórico de live antes do novo fluxo de aprovação. Ele não aprova automaticamente novas contas.
+
+
+## Recebimentos na empresa — preparação do ponto 9
+
+O Jackson ainda não forneceu os dados. Use `api/config/recebimentos.env.example` como referência para o `.env` privado da VPS. O padrão é **recebimentos desativados** (`PAGAMENTOS_HABILITADOS=false`); não coloque credenciais reais no Git.
+
+Campos: `MP_ENVIRONMENT` (`test`/`production`), `MP_ACCESS_TOKEN`, `MP_WEBHOOK_SECRET` (assinatura oficial), `MP_COLLECTOR_ID`, `RECEBEDOR_CNPJ`, `RECEBEDOR_RAZAO_SOCIAL`, `APP_URL` e `WEB_URL`. Em produção as URLs precisam de HTTPS. `RECEBEDOR_BANCO`, `RECEBEDOR_PIX_TIPO` e `RECEBEDOR_PIX_CHAVE` são referências administrativas, não redirecionam o checkout nem fazem transferências.
+
+Antes de ativar, executar `npm run recebimentos:verificar` na pasta `api/`. A consulta é somente leitura; compara o ID da conta e o CNPJ informado com a identificação retornada pela API. Se o provedor não retornar CNPJ, a verificação falha e exige conferir a titularidade, sem inventar que ela foi confirmada. O checkout repete a verificação antes de gerar uma preferência.
+
+Cadastrar no painel Mercado Pago o Webhook de **pagamentos**: `https://desejoproibido.app/api/pagamentos/webhook/mercadopago`. Usar a assinatura secreta desse webhook em `MP_WEBHOOK_SECRET`. A URL não contém segredo e o antigo parâmetro `?secret=` não substitui a assinatura `x-signature`.
+
+O painel **Configurações → Recebimentos da empresa** mostra campos pendentes, empresa e CNPJ mascarado. Nunca retorna token ou chave PIX completa. Ativar somente depois de preencher/conferir os dados e realizar a validação de integração com a conta correta. Este pacote não ativou a VPS nem processou pagamentos reais.

@@ -1,4 +1,5 @@
 // src/controllers/pagamentos.controller.js
+import { assertCheckoutConfigured, assertPaymentReceiver, assertAccountIdentity } from "../utils/paymentConfig.js";
 import { prisma } from "../prisma.js";
 import {
     assertWebhookSecret,
@@ -7,6 +8,7 @@ import {
     getCreditPacks,
     mpCreatePreference,
     mpGetPayment,
+    mpGetAccount,
 } from "../utils/mercadopago.js";
 
 function apiBaseUrl() {
@@ -47,6 +49,8 @@ export async function checkoutCreditos(req, res) {
         const pack = findPackById(packId);
         if (!pack) return res.status(404).json({ error: "Pacote inválido" });
 
+        const config = assertCheckoutConfigured();
+        assertAccountIdentity(await mpGetAccount());
         await ensureWallet(usuarioId);
 
         const pagamento = await prisma.pagamento.create({
@@ -61,9 +65,7 @@ export async function checkoutCreditos(req, res) {
             },
         });
 
-        const notificationUrl = `${apiBaseUrl()}/api/pagamentos/webhook/mercadopago?secret=${encodeURIComponent(
-            process.env.MP_WEBHOOK_SECRET || ""
-        )}`;
+        const notificationUrl = `${apiBaseUrl().replace(/\/$/, '')}/api/pagamentos/webhook/mercadopago`;
 
         const pref = await mpCreatePreference({
             pagamentoId: pagamento.id,
@@ -77,6 +79,7 @@ export async function checkoutCreditos(req, res) {
             },
         });
 
+        if (String(pref.collector_id) !== config.collectorId) throw Object.assign(new Error('Conta recebedora divergente.'), { statusCode:503 });
         await prisma.pagamento.update({
             where: { id: pagamento.id },
             data: { mpOrderId: pref.id },
@@ -89,8 +92,8 @@ export async function checkoutCreditos(req, res) {
             sandboxInitPoint: pref.sandbox_init_point,
         });
     } catch (err) {
-        console.error("checkoutCreditos error:", err);
-        return res.status(500).json({ error: "Erro ao criar checkout" });
+        console.error("checkoutCreditos error:", err?.statusCode || 'provider');
+        return res.status(err.statusCode || 500).json({ error: err.statusCode === 503 ? err.message : "Erro ao criar checkout" });
     }
 }
 
@@ -122,15 +125,10 @@ export async function statusPagamento(req, res) {
  */
 export async function webhookMercadoPago(req, res) {
     try {
-        assertWebhookSecret(req);
-
-        const payload = req.body || {};
-        const mpPaymentId = payload?.data?.id || payload?.id;
-
-        if (!mpPaymentId) return res.status(200).json({ ok: true });
-
+        const mpPaymentId = assertWebhookSecret(req);
         const mpPay = await mpGetPayment(mpPaymentId);
 
+        assertPaymentReceiver(mpPay, mpPaymentId);
         const internalPaymentId = mpPay.external_reference; // Pagamento.id
         const mpStatus = mpPay.status; // approved, pending, rejected, cancelled...
 
@@ -188,7 +186,7 @@ export async function webhookMercadoPago(req, res) {
 
         return res.status(200).json({ ok: true });
     } catch (err) {
-        console.error("webhookMercadoPago error:", err);
+        console.error("webhookMercadoPago error:", err?.statusCode || "provider");
         return res.status(err.statusCode || 500).json({ error: "webhook error" });
     }
 }

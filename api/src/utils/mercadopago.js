@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 // API/src/utils/mercadopago.js
 const MP_API = "https://api.mercadopago.com";
 
@@ -28,13 +29,17 @@ export function centsToBRL(cents) {
 
 export function assertWebhookSecret(req) {
     const expected = process.env.MP_WEBHOOK_SECRET;
-    if (!expected) return; // se não setou, não valida
-    const got = req.query?.secret;
-    if (got !== expected) {
-        const err = new Error("Webhook secret inválido");
-        err.statusCode = 401;
-        throw err;
-    }
+    if (!expected) throw Object.assign(new Error('Webhook não configurado'), { statusCode:503 });
+    const signature = String(req.headers?.['x-signature'] || '');
+    const parts = Object.fromEntries(signature.split(',').map(part => part.trim().split('=')));
+    const resourceId = String(req.query?.['data.id'] || '').toLowerCase();
+    const requestId = String(req.headers?.['x-request-id'] || '');
+    if (!resourceId || !/^[a-z0-9-]+$/.test(resourceId) || !requestId || !/^\d+$/.test(parts.ts || '') || !/^[a-f0-9]{64}$/i.test(parts.v1 || '')) throw Object.assign(new Error('Assinatura inválida'), { statusCode:401 });
+    const manifest = `id:${resourceId};request-id:${requestId};ts:${parts.ts};`;
+    const digest = createHmac('sha256',expected).update(manifest).digest();
+    if (!timingSafeEqual(digest,Buffer.from(parts.v1,'hex'))) throw Object.assign(new Error('Assinatura inválida'), { statusCode:401 });
+    if (req.body?.data?.id != null && String(req.body.data.id).toLowerCase() !== resourceId) throw Object.assign(new Error('Recurso assinado não corresponde ao corpo'), { statusCode:401 });
+    return resourceId;
 }
 
 export async function mpCreatePreference({
@@ -68,11 +73,11 @@ export async function mpCreatePreference({
             "Content-Type": "application/json",
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15000),
     });
 
     if (!resp.ok) {
-        const text = await resp.text();
-        throw new Error(`MP preference erro: ${resp.status} ${text}`);
+        throw new Error(`MP preference erro: ${resp.status}`);
     }
 
     return resp.json();
@@ -84,12 +89,18 @@ export async function mpGetPayment(mpPaymentId) {
     const resp = await fetch(`${MP_API}/v1/payments/${mpPaymentId}`, {
         method: "GET",
         headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(15000),
     });
 
     if (!resp.ok) {
-        const text = await resp.text();
-        throw new Error(`MP get payment erro: ${resp.status} ${text}`);
+        throw new Error(`MP get payment erro: ${resp.status}`);
     }
 
     return resp.json();
+}
+
+export async function mpGetAccount() {
+    const response = await fetch('https://api.mercadolibre.com/users/me', { headers:{ Authorization:`Bearer ${env('MP_ACCESS_TOKEN')}` }, signal:AbortSignal.timeout(15000) });
+    if (!response.ok) throw Object.assign(new Error('Não foi possível conferir a conta recebedora.'), { statusCode:503 });
+    return response.json();
 }
