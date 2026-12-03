@@ -409,6 +409,8 @@ socket.onAny((event, ...args) => {
     if (String(event).startsWith("call:")) console.log("[socket event]", event, args?.[0]);
 });
 
+socket.on("disconnect", () => { if (state.sessaoId) void endCallLocal(); });
+
 socket.on("wallet:update", (p) => {
     const saldo = Number(p?.saldoCreditos ?? 0);
     state.saldoCreditos = saldo;
@@ -504,6 +506,7 @@ socket.on("call:offer", async ({ sdp, sessaoId }) => {
         await ensurePeerAndMedia();
 
         await state.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+        await flushCallIce();
         const ans = await state.pc.createAnswer();
         await state.pc.setLocalDescription(ans);
 
@@ -518,6 +521,7 @@ socket.on("call:answer", async ({ sdp, sessaoId }) => {
         if (!state.pc) return;
         if (sessaoId && state.sessaoId && sessaoId !== state.sessaoId) return;
         await state.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+        await flushCallIce();
     } catch (e) {
         console.error("Erro ao receber answer:", e);
     }
@@ -525,13 +529,20 @@ socket.on("call:answer", async ({ sdp, sessaoId }) => {
 
 socket.on("call:ice", async ({ candidate, sessaoId }) => {
     try {
-        if (!state.pc) return;
-        if (sessaoId && state.sessaoId && sessaoId !== state.sessaoId) return;
-        await state.pc.addIceCandidate(new RTCIceCandidate(candidate));
+        if (!state.sessaoId || sessaoId !== state.sessaoId || !candidate) return;
+        state.pendingCallIce = state.pendingCallIce || [];
+        state.pendingCallIce.push(candidate);
+        await flushCallIce();
     } catch (e) {
         console.warn("Falha addIceCandidate (às vezes é normal):", e?.message || e);
     }
 });
+
+async function flushCallIce() {
+    if (!state.pc?.remoteDescription) return;
+    const candidates = (state.pendingCallIce || []).splice(0);
+    for (const candidate of candidates) await state.pc.addIceCandidate(new RTCIceCandidate(candidate));
+}
 
 // ==============================
 // Helpers UI
@@ -1991,6 +2002,8 @@ async function createPeerIfNeeded() {
     pc.onconnectionstatechange = () => {
         console.log("[webrtc] connectionState:", pc.connectionState);
         const st = pc.connectionState;
+        if (st === "connected" && state.sessaoId) socket.emit("call:connected", { sessaoId: state.sessaoId, roomId: state.roomId });
+        if (st === "failed" || st === "disconnected") void hangup();
         if (!callSub) return;
         if (st === "connected") callSub.textContent = "Conectado ✅";
         if (st === "disconnected") callSub.textContent = "Desconectado…";
@@ -2006,13 +2019,14 @@ async function ensurePeerAndMedia() {
 function joinRoomNow() {
     if (!state.roomId) return;
     console.log("[socket] joinRoom", state.roomId);
-    socket.emit("joinRoom", { roomId: state.roomId });
+    socket.emit("joinRoom", { roomId: state.roomId, sessaoId: state.sessaoId });
 }
 
 async function createOfferOnce() {
     if (state.callerOfferSent) return;
     if (!state.pc) await createPeerIfNeeded();
 
+    state.callerOfferSent = true;
     const offer = await state.pc.createOffer();
     await state.pc.setLocalDescription(offer);
 
@@ -2049,6 +2063,7 @@ async function endCallLocal() {
         clearOfferRetry();
 
         state.callActive = false;
+        state.pendingCallIce = [];
         state.calleeReady = false;
         state.callerOfferSent = false;
 

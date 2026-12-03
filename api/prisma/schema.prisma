@@ -566,6 +566,8 @@ model CompraWoo {
 
 model SessaoLigacao {
   id String @id @default(cuid())
+  conversaId String?
+  conectouEm DateTime?
 
   usuarioId String
   usuario   Usuario @relation("LigacaoIniciada", fields: [usuarioId], references: [id], onDelete: Cascade)
