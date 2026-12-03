@@ -1,4 +1,5 @@
 // src/controllers/conversa.controller.js
+import { maskContacts } from "../utils/antiContato.js";
 import { prisma } from "../prisma.js";
 import { getOrCreateTranslation } from "../services/translate.service.js";
 import { buildPublicUrl } from "../utils/cloudinary.js";
@@ -88,10 +89,10 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
         };
     }
 
-    const original = (m.textoOriginal ?? m.texto ?? "").trim();
+    const original = maskContacts((m.textoOriginal ?? m.texto ?? "").trim());
     const idiomaOriginal = m.idiomaOriginal || "pt";
 
-    let textoExibido = m.texto ?? original;
+    let textoExibido = maskContacts(m.texto ?? original);
 
     if (shouldTranslateMessage(m) && original && idiomaDestino && idiomaDestino !== idiomaOriginal) {
         const t = await getOrCreateTranslation({
@@ -100,7 +101,7 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
             textoOriginal: original,
             idiomaOriginal,
         });
-        if (t) textoExibido = t;
+        if (t) textoExibido = maskContacts(t);
     }
 
     let thumbUrl = null;
@@ -166,8 +167,8 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
         ...m,
         mediaPath: locked ? null : m.mediaPath,
         thumbPath: locked ? null : m.thumbPath,
-        texto: m.texto ?? original,
-        textoOriginal: m.textoOriginal ?? original,
+        texto: maskContacts(m.texto ?? original),
+        textoOriginal: original,
         idiomaOriginal,
         textoExibido,
         thumbUrl,
@@ -272,9 +273,9 @@ export async function listarConversas(req, res) {
             continue;
         }
 
-        const original = (m.textoOriginal ?? m.texto ?? "").trim();
+        const original = maskContacts((m.textoOriginal ?? m.texto ?? "").trim());
         const from = m.idiomaOriginal || "pt";
-        let textoExibido = m.texto ?? original;
+        let textoExibido = maskContacts(m.texto ?? original);
 
         if (m.tipo === "TEXTO" && original && idiomaDestino && idiomaDestino !== from) {
             const t = await getOrCreateTranslation({
@@ -283,11 +284,11 @@ export async function listarConversas(req, res) {
                 textoOriginal: original,
                 idiomaOriginal: from,
             });
-            if (t) textoExibido = t;
+            if (t) textoExibido = maskContacts(t);
         }
 
         lastByConversa.set(m.conversaId, {
-            texto: m.texto ?? original,
+            texto: maskContacts(m.texto ?? original),
             textoExibido,
             criadoEm: m.criadoEm,
         });

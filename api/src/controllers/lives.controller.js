@@ -1,3 +1,4 @@
+import { maskContacts } from "../utils/antiContato.js";
 import { prisma } from "../prisma.js";
 import {
   creatorCanBroadcast,
@@ -383,7 +384,7 @@ export async function presentearLive(req, res) {
     }
     if (!Number.isInteger(valor) || valor <= 0 || valor > MAX_GORJETA_CREDITOS) return res.status(400).json({ erro: "Valor de créditos inválido" });
     const split = splitCreatorCredits(valor);
-    const msgLimpa = String(mensagem || "").trim().slice(0, 240) || null;
+    const msgLimpa = maskContacts(String(mensagem || "").trim().slice(0, 240)) || null;
 
     const result = await prisma.$transaction(async (tx) => {
       await tx.wallet.upsert({ where: { userId }, update: {}, create: { userId, saldoCreditos: 0, saldoBloqueado: 0 } });

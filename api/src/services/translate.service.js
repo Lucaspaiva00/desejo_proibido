@@ -1,4 +1,5 @@
 // src/services/translate.service.js
+import { maskContacts } from "../utils/antiContato.js";
 import { prisma } from "../prisma.js";
 
 const PROVIDER = String(process.env.TRANSLATE_PROVIDER || "libretranslate").toLowerCase();
@@ -60,7 +61,7 @@ export async function getOrCreateTranslation({
 
     const to = String(idiomaDestino || "").toLowerCase().trim();
     const from = String(idiomaOriginal || "auto").toLowerCase().trim();
-    const original = String(textoOriginal || "").trim();
+    const original = maskContacts(String(textoOriginal || "").trim());
 
     if (!original) return null;
     if (from === to) return original;
@@ -70,11 +71,11 @@ export async function getOrCreateTranslation({
         select: { texto: true },
     });
 
-    if (existing?.texto) return existing.texto;
+    if (existing?.texto) return maskContacts(existing.texto);
 
     let translated = original;
     try {
-        translated = await translateText(original, from, to);
+        translated = maskContacts(await translateText(original, from, to));
     } catch {
         translated = original;
     }

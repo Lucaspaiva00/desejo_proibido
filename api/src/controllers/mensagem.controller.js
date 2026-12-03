@@ -7,7 +7,7 @@ import {
     getSaldoCreditos
 } from "../utils/wallet.js";
 import { buildPublicUrl } from "../utils/cloudinary.js";
-import { containsContato, contatoReason } from "../utils/antiContato.js";
+import { maskContacts } from "../utils/antiContato.js";
 
 // ============================
 // Config
@@ -86,15 +86,8 @@ export async function enviarMensagem(req, res) {
         if (!conversaId) return res.status(400).json({ erro: "conversaId é obrigatório" });
         if (!texto || !String(texto).trim()) return res.status(400).json({ erro: "texto é obrigatório" });
 
-        const textoLimpo = String(texto).trim();
-
-        if (containsContato(textoLimpo)) {
-            return res.status(400).json({
-                erro: "Não é permitido enviar dados de contato (WhatsApp, Instagram, links ou e-mail).",
-                code: "CONTATO_BLOQUEADO",
-                motivo: contatoReason(textoLimpo),
-            });
-        }
+        if (String(texto).length > 10000) return res.status(400).json({ erro: "A mensagem deve ter no máximo 10.000 caracteres." });
+        const textoLimpo = maskContacts(String(texto).trim());
 
         const conv = await prisma.conversa.findUnique({
             where: { id: conversaId },
@@ -605,9 +598,6 @@ export async function editarMensagem(req, res) {
         const { id } = req.params;
         const { texto } = req.body;
 
-        console.log("EDITAR req.params.id =", id);
-        console.log("EDITAR req.body =", req.body);
-        console.log("EDITAR texto =", texto);
 
         if (!texto || !String(texto).trim()) {
             return res.status(400).json({ erro: "Texto é obrigatório" });
@@ -625,7 +615,6 @@ export async function editarMensagem(req, res) {
             },
         });
 
-        console.log("EDITAR mensagem encontrada =", mensagem);
 
         if (!mensagem) {
             return res.status(404).json({ erro: "Mensagem não encontrada" });
@@ -643,13 +632,15 @@ export async function editarMensagem(req, res) {
             return res.status(403).json({ erro: "Você só pode editar suas próprias mensagens" });
         }
 
-        const textoLimpo = String(texto).trim();
+        if (String(texto).length > 10000) return res.status(400).json({ erro: "A mensagem deve ter no máximo 10.000 caracteres." });
+        const textoLimpo = maskContacts(String(texto).trim());
 
         const atualizada = await prisma.mensagem.update({
             where: { id: String(id) },
             data: {
                 texto: textoLimpo,
                 textoOriginal: textoLimpo,
+                traducoes: { deleteMany: {} },
             },
         });
 

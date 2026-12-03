@@ -1,4 +1,5 @@
 // src/socket.js
+import { maskContacts } from "./utils/antiContato.js";
 import jwt from "jsonwebtoken";
 import { prisma } from "./prisma.js";
 import { settleVideoCall } from "./services/videoBilling.js";
@@ -418,7 +419,7 @@ export function registerSockets(io) {
       socket.on("live:chat", async ({ liveId, texto } = {}, ack = () => {}) => {
         try {
           const uid = socket.data.userId;
-          const msg = String(texto || "").trim().slice(0, 500);
+          const msg = maskContacts(String(texto || "").trim().slice(0, 500));
           if (!socket.data.authenticated || !uid || !liveId || !msg) return ack({ ok: false });
           const permitido = inMap(liveHosts, liveId, socket.id) || inMap(liveViewers, liveId, socket.id);
           if (!permitido) return ack({ ok: false, error: "Fora da live" });
