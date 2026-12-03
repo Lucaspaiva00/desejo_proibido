@@ -127,6 +127,7 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
         const canSeeOriginal = !locked || (await alreadyUnlockedMedia(viewerId, m.id));
 
         if (canSeeOriginal) {
+            locked = false;
             const { publicId, format } = splitPath(m.mediaPath);
 
             if (publicId) {
@@ -146,6 +147,7 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
         const canHearOriginal = !locked || (await alreadyUnlockedMedia(viewerId, m.id));
 
         if (canHearOriginal) {
+            locked = false;
             const { publicId, format } = splitPath(m.mediaPath);
             if (publicId) {
                 audioUrl = buildPublicUrl({
@@ -162,6 +164,8 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
 
     return {
         ...m,
+        mediaPath: locked ? null : m.mediaPath,
+        thumbPath: locked ? null : m.thumbPath,
         texto: m.texto ?? original,
         textoOriginal: m.textoOriginal ?? original,
         idiomaOriginal,

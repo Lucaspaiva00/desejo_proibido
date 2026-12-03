@@ -34,7 +34,10 @@ async function debitForMediaUnlockTx({ userId, mensagemId, valor }) {
     await ensureWallet(userId);
 
     return prisma.$transaction(async (tx) => {
-        const w = await tx.wallet.findUnique({ where: { userId } });
+        // Lock da carteira serializa dois pedidos simultâneos de liberação.
+        const w = await tx.wallet.update({ where: { userId }, data: { saldoCreditos: { decrement: 0 } } });
+        const jaLiberado = await tx.walletTx.findFirst({ where: { userId, origem: "MIDIA_UNLOCK", tipo: "DEBIT", refId: String(mensagemId) } });
+        if (jaLiberado) return { jaLiberado: true, saldoCreditos: w.saldoCreditos };
         const saldo = w?.saldoCreditos ?? 0;
 
         if (saldo < valor) {
@@ -54,7 +57,7 @@ async function debitForMediaUnlockTx({ userId, mensagemId, valor }) {
         });
 
         const w2 = await tx.wallet.findUnique({ where: { userId } });
-        return { saldoCreditos: w2?.saldoCreditos ?? 0 };
+        return { jaLiberado: false, saldoCreditos: w2?.saldoCreditos ?? 0 };
     });
 }
 
@@ -325,18 +328,8 @@ export async function desbloquearMidia(req, res) {
         }
 
         const custo = Number(m.custoMoedas || 0);
-        if (custo <= 0) {
-            await prisma.walletTx.create({
-                data: { userId, tipo: "DEBIT", origem: "MIDIA_UNLOCK", valor: 0, refId: String(m.id) },
-            });
-
-            const saldo = await getSaldoCreditos(userId);
-            return res.json({ ok: true, jaLiberado: false, saldoCreditos: saldo });
-        }
-
-        const r = await debitForMediaUnlockTx({ userId, mensagemId: m.id, valor: custo });
-
-        return res.json({ ok: true, jaLiberado: false, saldoCreditos: r.saldoCreditos });
+        const r = await debitForMediaUnlockTx({ userId, mensagemId: m.id, valor: Math.max(0, custo) });
+        return res.json({ ok: true, ...r });
     } catch (e) {
         const status = e?.status || 500;
         if (status === 402) {

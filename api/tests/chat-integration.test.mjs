@@ -118,3 +118,25 @@ test('envios simultâneos não gastam o mesmo saldo mais de uma vez', async () =
   assert.equal((await prisma.wallet.findUnique({ where: { userId: a.id } })).saldoCreditos, 0);
   assert.equal(await prisma.mensagem.count({ where: { conversaId: chat.id } }), count + 1);
 });
+
+test('áudio exige liberação do destinatário e dois toques simultâneos cobram uma vez', async () => {
+  const audio = await request(a, '/mensagens/audio', 'POST', { conversaId: chat.id, mediaPath: 'test/audio.m4a', duracao: 3 });
+  assert.equal(audio.status, 201);
+  const id = audio.data.id;
+  const mine = (await request(a, `/conversas/${chat.id}/mensagens`)).data.mensagens.find((m) => m.id === id);
+  assert.equal(mine.locked, false); assert.ok(mine.audioUrl);
+  const locked = (await request(b, `/conversas/${chat.id}/mensagens`)).data.mensagens.find((m) => m.id === id);
+  assert.equal(locked.locked, true); assert.equal(locked.audioUrl, null); assert.equal(locked.mediaPath, null);
+  assert.equal((await request(outsider, `/mensagens/${id}/desbloquear`, 'POST', {})).status, 403);
+  assert.equal((await request(b, `/mensagens/${id}/desbloquear`, 'POST', {})).status, 402);
+  await prisma.wallet.update({ where: { userId: b.id }, data: { saldoCreditos: 50 } });
+  const releases = await Promise.all(Array.from({ length: 2 }, () => request(b, `/mensagens/${id}/desbloquear`, 'POST', {})));
+  assert.ok(releases.every((r) => r.status === 200));
+  assert.equal((await prisma.wallet.findUnique({ where: { userId: b.id } })).saldoCreditos, 40);
+  assert.equal(await prisma.walletTx.count({ where: { userId: b.id, origem: 'MIDIA_UNLOCK', refId: id } }), 1);
+  const unlocked = (await request(b, `/conversas/${chat.id}/mensagens`)).data.mensagens.find((m) => m.id === id);
+  assert.equal(unlocked.locked, false); assert.ok(unlocked.audioUrl);
+  assert.equal((await request(b, `/mensagens/${id}/midia`)).data.locked, false);
+  await request(b, `/mensagens/${id}/desbloquear`, 'POST', {});
+  assert.equal((await prisma.wallet.findUnique({ where: { userId: b.id } })).saldoCreditos, 40);
+});
