@@ -1010,7 +1010,7 @@ function applyChatLockUI() {
         return;
     }
 
-    const podeEnviar = !!state.premiumAtivo || !!state.chatLiberado;
+    const podeEnviar = !!state.chatLiberado;
 
     if (!podeEnviar) {
         showCreditWall();
@@ -1155,9 +1155,9 @@ function isContatoBloqueadoError(e) {
 }
 
 // Conversas
-async function carregarConversas() {
+async function carregarConversas({ silent = false } = {}) {
     try {
-        setMsg("Carregando conversas...");
+        if (!silent) setMsg("Carregando conversas...");
         const data = await apiFetch(API.listarConversas);
         state.conversas = Array.isArray(data) ? data : (data.data || []);
         renderLista();
@@ -1214,12 +1214,6 @@ async function atualizarStatusChat() {
     if (!state.conversaId) {
         state.chatLiberado = false;
         setCreditWallInfo({ custoCreditos: 0, saldoCreditos: state.saldoCreditos || 0 });
-        applyChatLockUI();
-        return;
-    }
-
-    if (state.premiumAtivo) {
-        state.chatLiberado = true;
         applyChatLockUI();
         return;
     }
@@ -1311,6 +1305,26 @@ async function abrirConversa(conversaId) {
 
 }
 
+// Confirma apenas mensagens que chegaram a aparecer na área visível.
+let mensagensParaLeitura = [];
+let confirmandoLeitura = false;
+async function confirmarLeituraVisivel() {
+    if (document.hidden || !state.usuario?.id || confirmandoLeitura) return;
+    const conversaId = state.conversaId;
+    const viewport = msgs.getBoundingClientRect();
+    const idsVisiveis = new Set([...msgs.querySelectorAll("[data-message-id]")].filter((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.bottom > Math.max(viewport.top, 0) && rect.top < Math.min(viewport.bottom, window.innerHeight);
+    }).map((el) => el.dataset.messageId));
+    const ids = mensagensParaLeitura.filter((m) => m.conversaId === conversaId && String(m.autorId) !== String(state.usuario.id) && !m.lidaEm && idsVisiveis.has(m.id)).map((m) => m.id);
+    if (!ids.length) return;
+    confirmandoLeitura = true;
+    try { await apiFetch(`/conversas/${conversaId}/lidas`, { method: "POST", body: JSON.stringify({ ids }) }); }
+    catch (error) { console.warn("Falha ao confirmar leitura", error?.status); }
+    finally { confirmandoLeitura = false; }
+}
+msgs?.addEventListener("scroll", confirmarLeituraVisivel, { passive: true });
+
 // Mensagens
 async function carregarMensagens({ silent = false, forceRender = false } = {}) {
     if (!state.conversaId || state.isLoadingMessages) return;
@@ -1343,10 +1357,8 @@ async function carregarMensagens({ silent = false, forceRender = false } = {}) {
             state.lastMessagesHash = newHash;
         }
 
-        const recebidas = items.filter((m) => String(m.autorId) !== String(state.usuario?.id) && !m.lidaEm).map((m) => m.id);
-        if (document.visibilityState === "visible" && recebidas.length) {
-            await apiFetch(`/conversas/${conversaLida}/lidas`, { method: "POST", body: JSON.stringify({ ids: recebidas }) }).catch((error) => console.warn("Falha ao confirmar leitura", error?.status));
-        }
+        mensagensParaLeitura = items;
+        await confirmarLeituraVisivel();
 
 
         if (!silent) chatStatus.textContent = "";
@@ -1500,7 +1512,7 @@ function renderMensagens(items, { stickToBottom = true } = {}) {
 ` : "";
 
         return `
-            <div class="msgRow ${isMe ? "me" : "other"} ${foiApagada ? "deleted" : ""}">
+            <div data-message-id="${m.id}" class="msgRow ${isMe ? "me" : "other"} ${foiApagada ? "deleted" : ""}">
                 <div class="bubble ${extraClass} ${foiApagada ? "deletedBubble" : ""}">
                     ${conteudo}
                     <div class="meta muted">${escapeHtml(dt)} ${isMe ? `<span class="messageChecks ${m.lidaEm ? "read" : ""}" aria-label="${m.lidaEm ? "Lida" : "Enviada"}">✓✓</span>` : ""}</div>
@@ -1603,7 +1615,7 @@ async function enviarMensagem() {
     const t = (texto.value || "").trim();
     if (!t || !state.conversaId) return;
 
-    if (!state.premiumAtivo && !state.chatLiberado) {
+    if (!state.chatLiberado) {
         showCreditWall();
         setMsg("Chat bloqueado. Libere com créditos.", "error");
         return;
@@ -1931,23 +1943,20 @@ async function startMedia() {
     }
 }
 
-function getIceServers() {
-    const stun = { urls: "stun:stun.l.google.com:19302" };
-    const turn = {
-        urls: [
-            "turn:desejoproibido.app:3478?transport=udp",
-            "turn:desejoproibido.app:3478?transport=tcp",
-        ],
-        username: "dpturn",
-        credential: "dpturn123",
-    };
-    return [stun, turn];
+async function getIceServers() {
+    const fallback = [{ urls: "stun:stun.l.google.com:19302" }];
+    try {
+        const config = await apiFetch("/conversas/ice-servers");
+        return Array.isArray(config?.iceServers) ? config.iceServers : fallback;
+    } catch {
+        return fallback;
+    }
 }
 
 async function createPeerIfNeeded() {
     if (state.pc) return;
 
-    const pc = new RTCPeerConnection({ iceServers: getIceServers() });
+    const pc = new RTCPeerConnection({ iceServers: await getIceServers() });
     state.pc = pc;
 
     if (state.localStream) {
@@ -2149,7 +2158,7 @@ const UPLOAD_PRESET = "desejoproibido";
 // FOTO
 btnFoto?.addEventListener("click", () => {
     if (!state.conversaId) return;
-    if (!state.premiumAtivo && !state.chatLiberado) {
+    if (!state.chatLiberado) {
         showCreditWall();
         return;
     }
@@ -2406,7 +2415,7 @@ async function iniciarGravacao(ev) {
 
     if (!state.conversaId) return;
 
-    if (!state.premiumAtivo && !state.chatLiberado) {
+    if (!state.chatLiberado) {
         showCreditWall();
         return;
     }
@@ -2733,8 +2742,10 @@ setInterval(async () => {
 }, 10000);
 
 setInterval(() => {
+    if (document.hidden) return;
+    carregarConversas({ silent: true });
     if (state.conversaId) carregarMensagens({ silent: true });
-}, 4000);
+}, 2500);
 
 async function apagarMensagem(mensagemId) {
     if (!mensagemId) return;

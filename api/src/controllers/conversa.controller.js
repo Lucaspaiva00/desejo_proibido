@@ -2,6 +2,7 @@
 import { prisma } from "../prisma.js";
 import { getOrCreateTranslation } from "../services/translate.service.js";
 import { buildPublicUrl } from "../utils/cloudinary.js";
+import { canSendInChat } from "../utils/wallet.js";
 
 const CHAT_UNLOCK_CREDITS = Number(process.env.CHAT_UNLOCK_CREDITS || 10);
 
@@ -249,6 +250,12 @@ export async function listarConversas(req, res) {
     });
 
     const liberadasSet = new Set(unlocks.map((u) => u.refId));
+    const naoLidas = await prisma.mensagem.groupBy({
+        by: ["conversaId"],
+        where: { conversaId: { in: conversaIds }, autorId: { not: userId }, lidaEm: null },
+        _count: { _all: true },
+    });
+    const naoLidasPorConversa = new Map(naoLidas.map((row) => [row.conversaId, row._count._all]));
 
     const lastByConversa = new Map();
     for (const m of ultimas) {
@@ -303,6 +310,7 @@ export async function listarConversas(req, res) {
             id: c.id,
             atualizadoEm: c.atualizadoEm,
             chatLiberado: liberadasSet.has(c.id),
+            naoLidas: naoLidasPorConversa.get(c.id) || 0,
             outroUsuarioId: outroId,
             outro,
             ultimaMensagem: ultima,
@@ -330,7 +338,7 @@ export async function mensagensDaConversa(req, res) {
 
     const mensagens = await prisma.mensagem.findMany({
         where: { conversaId },
-        orderBy: { criadoEm: "asc" },
+        orderBy: [{ criadoEm: "desc" }, { id: "desc" }],
         take: 200,
         select: {
             id: true,
@@ -355,7 +363,7 @@ export async function mensagensDaConversa(req, res) {
     });
 
     const mapped = [];
-    for (const m of mensagens) {
+    for (const m of mensagens.reverse()) {
         mapped.push(await mapMensagemParaUsuario(m, idiomaDestino, userId));
     }
 
@@ -402,7 +410,7 @@ export async function statusConversa(req, res) {
     if (!conv) return res.status(404).json({ erro: "Conversa não encontrada" });
     if (!assertParteDaConversa(conv, userId)) return res.status(403).json({ erro: "Sem acesso" });
 
-    const chatLiberado = await isChatLiberadoParaUsuario(conversaId, userId);
+    const chatLiberado = await canSendInChat(conversaId, userId);
     const saldoCreditos = await getSaldoCreditos(userId);
 
     return res.json({

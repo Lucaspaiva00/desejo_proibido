@@ -37,6 +37,12 @@ export async function isChatUnlocked(conversaId, userId) {
   return !!tx;
 }
 
+// Créditos disponíveis não substituem a abertura individual do chat.
+export async function canSendInChat(conversaId, userId) {
+  const usuario = await prisma.usuario.findUnique({ where: { id: userId }, select: { plano: true } });
+  return usuario?.plano === "PREMIUM" || await isChatUnlocked(conversaId, userId);
+}
+
 /**
  * Premium efetivo (Opção B):
  * - Assinante PREMIUM => true
