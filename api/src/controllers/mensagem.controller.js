@@ -2,13 +2,12 @@
 import { prisma } from "../prisma.js";
 import {
     isChatUnlocked,
-    isPremiumEfetivo,
-    debitWallet,
+    canSendInChat,
     ensureWallet,
     getSaldoCreditos
 } from "../utils/wallet.js";
 import { buildPublicUrl } from "../utils/cloudinary.js";
-import { containsContato, contatoReason } from "../utils/antiContato.js";
+import { maskContacts } from "../utils/antiContato.js";
 
 // ============================
 // Config
@@ -35,7 +34,10 @@ async function debitForMediaUnlockTx({ userId, mensagemId, valor }) {
     await ensureWallet(userId);
 
     return prisma.$transaction(async (tx) => {
-        const w = await tx.wallet.findUnique({ where: { userId } });
+        // Lock da carteira serializa dois pedidos simultâneos de liberação.
+        const w = await tx.wallet.update({ where: { userId }, data: { saldoCreditos: { decrement: 0 } } });
+        const jaLiberado = await tx.walletTx.findFirst({ where: { userId, origem: "MIDIA_UNLOCK", tipo: "DEBIT", refId: String(mensagemId) } });
+        if (jaLiberado) return { jaLiberado: true, saldoCreditos: w.saldoCreditos };
         const saldo = w?.saldoCreditos ?? 0;
 
         if (saldo < valor) {
@@ -55,7 +57,7 @@ async function debitForMediaUnlockTx({ userId, mensagemId, valor }) {
         });
 
         const w2 = await tx.wallet.findUnique({ where: { userId } });
-        return { saldoCreditos: w2?.saldoCreditos ?? 0 };
+        return { jaLiberado: false, saldoCreditos: w2?.saldoCreditos ?? 0 };
     });
 }
 
@@ -84,15 +86,8 @@ export async function enviarMensagem(req, res) {
         if (!conversaId) return res.status(400).json({ erro: "conversaId é obrigatório" });
         if (!texto || !String(texto).trim()) return res.status(400).json({ erro: "texto é obrigatório" });
 
-        const textoLimpo = String(texto).trim();
-
-        if (containsContato(textoLimpo)) {
-            return res.status(400).json({
-                erro: "Não é permitido enviar dados de contato (WhatsApp, Instagram, links ou e-mail).",
-                code: "CONTATO_BLOQUEADO",
-                motivo: contatoReason(textoLimpo),
-            });
-        }
+        if (String(texto).length > 10000) return res.status(400).json({ erro: "A mensagem deve ter no máximo 10.000 caracteres." });
+        const textoLimpo = maskContacts(String(texto).trim());
 
         const conv = await prisma.conversa.findUnique({
             where: { id: conversaId },
@@ -104,7 +99,7 @@ export async function enviarMensagem(req, res) {
         const isParte = conv.match.usuarioAId === userId || conv.match.usuarioBId === userId;
         if (!isParte) return res.status(403).json({ erro: "Sem acesso a esta conversa" });
 
-        const premiumEfetivo = await isPremiumEfetivo(userId);
+        const premiumEfetivo = await canSendInChat(conversaId, userId);
 
         if (!premiumEfetivo) {
             const unlocked = await isChatUnlocked(conversaId, userId);
@@ -116,46 +111,38 @@ export async function enviarMensagem(req, res) {
             }
         }
 
-        if (MSG_SEND_COST > 0) {
-            try {
-                await debitWallet(userId, MSG_SEND_COST, { origem: "MSG_SEND", refId: conversaId });
-            } catch (e) {
-                const st = e?.status || e?.statusCode;
-                if (st === 402 || e?.code === "SALDO_INSUFICIENTE") {
-                    const saldo = await getSaldoCreditos(userId);
-                    return res.status(402).json({
-                        code: "SALDO_INSUFICIENTE",
-                        erro: "Saldo insuficiente para enviar mensagem.",
-                        custo: MSG_SEND_COST,
-                        saldoCreditos: saldo,
-                    });
-                }
-                throw e;
-            }
-        }
-
+        await ensureWallet(userId);
         const idiomaOriginal = String(req.usuario?.idioma || "pt").toLowerCase();
-
-        const msg = await prisma.mensagem.create({
-            data: {
-                conversaId,
-                autorId: userId,
-                tipo: "TEXTO",
-                texto: textoLimpo,
-                textoOriginal: textoLimpo,
-                idiomaOriginal,
-            },
-        });
-
-        await prisma.conversa.update({
-            where: { id: conversaId },
-            data: { atualizadoEm: new Date() },
+        const msg = await prisma.$transaction(async (tx) => {
+            if (MSG_SEND_COST > 0) {
+                const debit = await tx.wallet.updateMany({
+                    where: { userId, saldoCreditos: { gte: MSG_SEND_COST } },
+                    data: { saldoCreditos: { decrement: MSG_SEND_COST } },
+                });
+                if (debit.count !== 1) {
+                    const error = new Error("Saldo insuficiente para enviar mensagem.");
+                    error.code = "SALDO_INSUFICIENTE";
+                    throw error;
+                }
+                await tx.walletTx.create({ data: { userId, tipo: "DEBIT", origem: "MSG_SEND", valor: MSG_SEND_COST, refId: conversaId } });
+            }
+            const mensagem = await tx.mensagem.create({ data: {
+                conversaId, autorId: userId, tipo: "TEXTO", texto: textoLimpo,
+                textoOriginal: textoLimpo, idiomaOriginal,
+            } });
+            await tx.conversa.update({ where: { id: conversaId }, data: { atualizadoEm: new Date() } });
+            // Uma nova mensagem faz a conversa voltar à caixa de entrada dos participantes.
+            await tx.conversaOculta.deleteMany({ where: { conversaId } });
+            return mensagem;
         });
 
         const saldoCreditos = await getSaldoCreditos(userId);
         return res.status(201).json({ ...msg, saldoCreditos, msgCost: MSG_SEND_COST });
     } catch (e) {
-        return res.status(500).json({ erro: "Erro ao enviar mensagem", detalhe: e.message });
+        if (e?.code === "SALDO_INSUFICIENTE") {
+            return res.status(402).json({ code: e.code, erro: e.message, custo: MSG_SEND_COST });
+        }
+        return res.status(500).json({ erro: "Erro ao enviar mensagem" });
     }
 }
 
@@ -181,7 +168,7 @@ export async function enviarFoto(req, res) {
         const isParte = conv.match.usuarioAId === userId || conv.match.usuarioBId === userId;
         if (!isParte) return res.status(403).json({ erro: "Sem acesso a esta conversa" });
 
-        const premiumEfetivo = await isPremiumEfetivo(userId);
+        const premiumEfetivo = await canSendInChat(conversaId, userId);
         if (!premiumEfetivo) {
             const unlocked = await isChatUnlocked(conversaId, userId);
             if (!unlocked) {
@@ -241,7 +228,7 @@ export async function enviarAudio(req, res) {
         const isParte = conv.match.usuarioAId === userId || conv.match.usuarioBId === userId;
         if (!isParte) return res.status(403).json({ erro: "Sem acesso a esta conversa" });
 
-        const premiumEfetivo = await isPremiumEfetivo(userId);
+        const premiumEfetivo = await canSendInChat(conversaId, userId);
         if (!premiumEfetivo) {
             const unlocked = await isChatUnlocked(conversaId, userId);
             if (!unlocked) {
@@ -316,7 +303,7 @@ export async function desbloquearMidia(req, res) {
         if (!conv) return res.status(404).json({ erro: "Conversa não encontrada" });
         if (!assertParteDaConversa(conv, userId)) return res.status(403).json({ erro: "Sem acesso" });
 
-        const premiumEfetivo = await isPremiumEfetivo(userId);
+        const premiumEfetivo = await canSendInChat(m.conversaId, userId);
         if (!premiumEfetivo) {
             const unlocked = await isChatUnlocked(m.conversaId, userId);
             if (!unlocked) {
@@ -334,18 +321,8 @@ export async function desbloquearMidia(req, res) {
         }
 
         const custo = Number(m.custoMoedas || 0);
-        if (custo <= 0) {
-            await prisma.walletTx.create({
-                data: { userId, tipo: "DEBIT", origem: "MIDIA_UNLOCK", valor: 0, refId: String(m.id) },
-            });
-
-            const saldo = await getSaldoCreditos(userId);
-            return res.json({ ok: true, jaLiberado: false, saldoCreditos: saldo });
-        }
-
-        const r = await debitForMediaUnlockTx({ userId, mensagemId: m.id, valor: custo });
-
-        return res.json({ ok: true, jaLiberado: false, saldoCreditos: r.saldoCreditos });
+        const r = await debitForMediaUnlockTx({ userId, mensagemId: m.id, valor: Math.max(0, custo) });
+        return res.json({ ok: true, ...r });
     } catch (e) {
         const status = e?.status || 500;
         if (status === 402) {
@@ -621,9 +598,6 @@ export async function editarMensagem(req, res) {
         const { id } = req.params;
         const { texto } = req.body;
 
-        console.log("EDITAR req.params.id =", id);
-        console.log("EDITAR req.body =", req.body);
-        console.log("EDITAR texto =", texto);
 
         if (!texto || !String(texto).trim()) {
             return res.status(400).json({ erro: "Texto é obrigatório" });
@@ -641,7 +615,6 @@ export async function editarMensagem(req, res) {
             },
         });
 
-        console.log("EDITAR mensagem encontrada =", mensagem);
 
         if (!mensagem) {
             return res.status(404).json({ erro: "Mensagem não encontrada" });
@@ -659,13 +632,15 @@ export async function editarMensagem(req, res) {
             return res.status(403).json({ erro: "Você só pode editar suas próprias mensagens" });
         }
 
-        const textoLimpo = String(texto).trim();
+        if (String(texto).length > 10000) return res.status(400).json({ erro: "A mensagem deve ter no máximo 10.000 caracteres." });
+        const textoLimpo = maskContacts(String(texto).trim());
 
         const atualizada = await prisma.mensagem.update({
             where: { id: String(id) },
             data: {
                 texto: textoLimpo,
                 textoOriginal: textoLimpo,
+                traducoes: { deleteMany: {} },
             },
         });
 

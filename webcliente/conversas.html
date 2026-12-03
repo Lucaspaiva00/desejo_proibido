@@ -233,12 +233,17 @@
   <div class="dp-modal-overlay" id="giftOverlay" aria-hidden="true">
     <div class="dp-modal" role="dialog" aria-modal="true" aria-label="Enviar presente">
       <div class="dp-modal-head">
-        <div class="dp-modal-title">Enviar presente 🎁</div>
+        <span class="gift-head-icon" aria-hidden="true">🎁</span>
+        <div class="gift-heading"><div class="dp-modal-title">Enviar presente</div><p class="gift-subtitle">Surpreenda quem você gosta!</p></div>
         <button class="dp-modal-close" id="giftClose" aria-label="Fechar">✕</button>
       </div>
       <div class="dp-modal-body">
-        <div class="muted">Escolha um presente para enviar nesta conversa.</div>
         <div id="giftList" class="dp-gifts">Carregando...</div>
+      </div>
+      <div class="gift-footer" id="giftFooter">
+        <div class="gift-balance">Seu saldo: <strong id="giftBalance">0 créditos</strong></div>
+        <div class="gift-feedback" id="giftFeedback" aria-live="polite">Selecione um presente para continuar.</div>
+        <button class="gift-send" id="giftSend" type="button" disabled>🎁 Enviar presente</button>
       </div>
     </div>
   </div>

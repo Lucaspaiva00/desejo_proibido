@@ -119,6 +119,21 @@
                         <input id="fQ" class="finput" placeholder="Buscar por nome ou bio..." />
                     </div>
 
+                    <section class="col-12" aria-label="Destino da busca">
+                        <label class="flabel" for="fDestinoBusca">Cidade ou país</label>
+                        <input id="fDestinoBusca" class="finput" placeholder="Ex.: Zurique, Suíça" maxlength="120" />
+                        <div class="frow"><button class="btn btn-ghost" id="fBuscarDestino">Buscar destino</button><button class="btn btn-ghost" id="fMapaToggle">Escolher no mapa</button><button class="btn btn-ghost" id="fLocalAtual">Minha localização</button></div>
+                        <p id="fDestinoErro" role="status" aria-live="polite"></p>
+                        <div id="fDestinosResultados"></div>
+                        <iframe id="fMapa" title="Escolher destino no mapa" sandbox="allow-scripts" hidden style="width:100%;height:260px;border:0;border-radius:16px"></iframe>
+                        <div id="fDestinoSelecionado"></div>
+                        <label class="flabel" for="fRaio">Distância de busca</label>
+                        <select id="fRaio" class="fselect"><option value="2">2 km</option><option value="10">10 km</option><option value="50" selected>50 km</option><option value="100">100 km</option><option value="500">500 km</option></select>
+                        <p class="muted">Distâncias aproximadas. Escolha um destino para aplicar o raio. Perfis sem localização compartilhada não aparecem nessa área.</p>
+                        <button id="fRemoverDestino" class="btn btn-ghost">Remover destino</button>
+                        <div id="fRecentes" aria-label="Destinos recentes"></div>
+                    </section>
+
                     <div class="col-6">
                         <label class="flabel">Cidade</label>
                         <input id="fCidade" class="finput" placeholder="Ex: Pedreira" />

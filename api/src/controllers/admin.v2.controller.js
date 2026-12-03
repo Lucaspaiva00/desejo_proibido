@@ -1,3 +1,4 @@
+import { safePaymentConfiguration } from "../utils/paymentConfig.js";
 import { prisma } from "../prisma.js";
 import { idadeEmAnos } from "../utils/creator.js";
 import { publicFinanceConfig } from "../utils/creatorFinance.js";
@@ -393,6 +394,7 @@ export async function configuracoesV2(req, res) {
   try {
     return res.json({
       monetizacao: publicFinanceConfig(),
+      recebimentos: safePaymentConfiguration(),
       live: {
         creditosPorMinuto: 0,
         maxGorjetaCreditos: clamp(process.env.LIVE_MAX_GORJETA_CREDITOS, 1, 2000000000, 100000),

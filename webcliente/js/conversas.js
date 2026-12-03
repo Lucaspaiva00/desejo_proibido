@@ -54,6 +54,13 @@ const saldoCreditosEl = document.getElementById("saldoCreditos");
 // Modal presentes
 const giftOverlay = document.getElementById("giftOverlay");
 const giftClose = document.getElementById("giftClose");
+const giftSend = document.getElementById("giftSend");
+const giftBalance = document.getElementById("giftBalance");
+const giftFeedback = document.getElementById("giftFeedback");
+let selectedGiftId = null;
+let giftSending = false;
+let giftError = "";
+let giftReturnFocus = null;
 const giftList = document.getElementById("giftList");
 
 // Quick gifts
@@ -409,6 +416,8 @@ socket.onAny((event, ...args) => {
     if (String(event).startsWith("call:")) console.log("[socket event]", event, args?.[0]);
 });
 
+socket.on("disconnect", () => { if (state.sessaoId) void endCallLocal(); });
+
 socket.on("wallet:update", (p) => {
     const saldo = Number(p?.saldoCreditos ?? 0);
     state.saldoCreditos = saldo;
@@ -504,6 +513,7 @@ socket.on("call:offer", async ({ sdp, sessaoId }) => {
         await ensurePeerAndMedia();
 
         await state.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+        await flushCallIce();
         const ans = await state.pc.createAnswer();
         await state.pc.setLocalDescription(ans);
 
@@ -518,6 +528,7 @@ socket.on("call:answer", async ({ sdp, sessaoId }) => {
         if (!state.pc) return;
         if (sessaoId && state.sessaoId && sessaoId !== state.sessaoId) return;
         await state.pc.setRemoteDescription(new RTCSessionDescription(sdp));
+        await flushCallIce();
     } catch (e) {
         console.error("Erro ao receber answer:", e);
     }
@@ -525,13 +536,20 @@ socket.on("call:answer", async ({ sdp, sessaoId }) => {
 
 socket.on("call:ice", async ({ candidate, sessaoId }) => {
     try {
-        if (!state.pc) return;
-        if (sessaoId && state.sessaoId && sessaoId !== state.sessaoId) return;
-        await state.pc.addIceCandidate(new RTCIceCandidate(candidate));
+        if (!state.sessaoId || sessaoId !== state.sessaoId || !candidate) return;
+        state.pendingCallIce = state.pendingCallIce || [];
+        state.pendingCallIce.push(candidate);
+        await flushCallIce();
     } catch (e) {
         console.warn("Falha addIceCandidate (às vezes é normal):", e?.message || e);
     }
 });
+
+async function flushCallIce() {
+    if (!state.pc?.remoteDescription) return;
+    const candidates = (state.pendingCallIce || []).splice(0);
+    for (const candidate of candidates) await state.pc.addIceCandidate(new RTCIceCandidate(candidate));
+}
 
 // ==============================
 // Helpers UI
@@ -689,7 +707,9 @@ function garantirAcoesChat() {
 }
 
 function openTransferModal() {
-
+    if (giftSending) return;
+    giftReturnFocus = document.activeElement;
+    if (giftOverlay) giftOverlay.dataset.mode = "transfer";
     if (!giftOverlay || !giftList) return;
 
     giftOverlay?.classList.add("show");
@@ -954,16 +974,26 @@ function buildMessagesHash(items) {
 
 // presentes modal
 function openGiftModal() {
+    giftReturnFocus = document.activeElement;
+    if (giftOverlay) giftOverlay.dataset.mode = "gifts";
+    const title = giftOverlay?.querySelector(".dp-modal-title");
+    if (title) title.textContent = "Enviar presente";
+    updateGiftSelection();
     giftOverlay?.classList.add("show");
     giftOverlay?.setAttribute("aria-hidden", "false");
     document.body.classList.add("no-scroll");
+    requestAnimationFrame(() => giftClose?.focus());
 }
-function closeGiftModal() {
+function closeGiftModal(force = false) {
+    if (giftSending && !force) return;
+    if (giftOverlay?.contains(document.activeElement)) document.activeElement.blur();
     giftOverlay?.classList.remove("show");
     giftOverlay?.setAttribute("aria-hidden", "true");
     document.body.classList.remove("no-scroll");
+    if (giftReturnFocus && document.contains(giftReturnFocus)) giftReturnFocus.focus();
+    else btnGift?.focus();
 }
-giftClose?.addEventListener("click", closeGiftModal);
+giftClose?.addEventListener("click", () => closeGiftModal());
 giftOverlay?.addEventListener("click", (e) => {
     if (e.target === giftOverlay) closeGiftModal();
 });
@@ -987,6 +1017,7 @@ function setCreditWallInfo({ custoCreditos, saldoCreditos }) {
     state.saldoCreditos = Number(saldoCreditos || 0);
     if (unlockCost) unlockCost.textContent = `${state.custoChat} créditos`;
     if (saldoCreditosEl) saldoCreditosEl.textContent = `${state.saldoCreditos}`;
+    if (giftOverlay?.classList.contains("show") && giftOverlay.dataset.mode === "gifts") updateGiftSelection();
 }
 
 function applyChatLockUI() {
@@ -1010,7 +1041,7 @@ function applyChatLockUI() {
         return;
     }
 
-    const podeEnviar = !!state.premiumAtivo || !!state.chatLiberado;
+    const podeEnviar = !!state.chatLiberado;
 
     if (!podeEnviar) {
         showCreditWall();
@@ -1155,9 +1186,9 @@ function isContatoBloqueadoError(e) {
 }
 
 // Conversas
-async function carregarConversas() {
+async function carregarConversas({ silent = false } = {}) {
     try {
-        setMsg("Carregando conversas...");
+        if (!silent) setMsg("Carregando conversas...");
         const data = await apiFetch(API.listarConversas);
         state.conversas = Array.isArray(data) ? data : (data.data || []);
         renderLista();
@@ -1214,12 +1245,6 @@ async function atualizarStatusChat() {
     if (!state.conversaId) {
         state.chatLiberado = false;
         setCreditWallInfo({ custoCreditos: 0, saldoCreditos: state.saldoCreditos || 0 });
-        applyChatLockUI();
-        return;
-    }
-
-    if (state.premiumAtivo) {
-        state.chatLiberado = true;
         applyChatLockUI();
         return;
     }
@@ -1311,6 +1336,26 @@ async function abrirConversa(conversaId) {
 
 }
 
+// Confirma apenas mensagens que chegaram a aparecer na área visível.
+let mensagensParaLeitura = [];
+let confirmandoLeitura = false;
+async function confirmarLeituraVisivel() {
+    if (document.hidden || !state.usuario?.id || confirmandoLeitura) return;
+    const conversaId = state.conversaId;
+    const viewport = msgs.getBoundingClientRect();
+    const idsVisiveis = new Set([...msgs.querySelectorAll("[data-message-id]")].filter((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.bottom > Math.max(viewport.top, 0) && rect.top < Math.min(viewport.bottom, window.innerHeight);
+    }).map((el) => el.dataset.messageId));
+    const ids = mensagensParaLeitura.filter((m) => m.conversaId === conversaId && String(m.autorId) !== String(state.usuario.id) && !m.lidaEm && idsVisiveis.has(m.id)).map((m) => m.id);
+    if (!ids.length) return;
+    confirmandoLeitura = true;
+    try { await apiFetch(`/conversas/${conversaId}/lidas`, { method: "POST", body: JSON.stringify({ ids }) }); }
+    catch (error) { console.warn("Falha ao confirmar leitura", error?.status); }
+    finally { confirmandoLeitura = false; }
+}
+msgs?.addEventListener("scroll", confirmarLeituraVisivel, { passive: true });
+
 // Mensagens
 async function carregarMensagens({ silent = false, forceRender = false } = {}) {
     if (!state.conversaId || state.isLoadingMessages) return;
@@ -1343,10 +1388,8 @@ async function carregarMensagens({ silent = false, forceRender = false } = {}) {
             state.lastMessagesHash = newHash;
         }
 
-        const recebidas = items.filter((m) => String(m.autorId) !== String(state.usuario?.id) && !m.lidaEm).map((m) => m.id);
-        if (document.visibilityState === "visible" && recebidas.length) {
-            await apiFetch(`/conversas/${conversaLida}/lidas`, { method: "POST", body: JSON.stringify({ ids: recebidas }) }).catch((error) => console.warn("Falha ao confirmar leitura", error?.status));
-        }
+        mensagensParaLeitura = items;
+        await confirmarLeituraVisivel();
 
 
         if (!silent) chatStatus.textContent = "";
@@ -1500,7 +1543,7 @@ function renderMensagens(items, { stickToBottom = true } = {}) {
 ` : "";
 
         return `
-            <div class="msgRow ${isMe ? "me" : "other"} ${foiApagada ? "deleted" : ""}">
+            <div data-message-id="${m.id}" class="msgRow ${isMe ? "me" : "other"} ${foiApagada ? "deleted" : ""}">
                 <div class="bubble ${extraClass} ${foiApagada ? "deletedBubble" : ""}">
                     ${conteudo}
                     <div class="meta muted">${escapeHtml(dt)} ${isMe ? `<span class="messageChecks ${m.lidaEm ? "read" : ""}" aria-label="${m.lidaEm ? "Lida" : "Enviada"}">✓✓</span>` : ""}</div>
@@ -1603,7 +1646,7 @@ async function enviarMensagem() {
     const t = (texto.value || "").trim();
     if (!t || !state.conversaId) return;
 
-    if (!state.premiumAtivo && !state.chatLiberado) {
+    if (!state.chatLiberado) {
         showCreditWall();
         setMsg("Chat bloqueado. Libere com créditos.", "error");
         return;
@@ -1688,16 +1731,8 @@ btnGift?.addEventListener("click", async () => {
         return;
     }
 
-    if (!state.premiumAtivo) {
-        if (paywall) {
-            paywall.hidden = false;
-            paywall.style.display = "flex";
-        }
-        return;
-    }
-
-    await carregarPresentes();
     openGiftModal();
+    await carregarPresentes();
 });
 
 function openImageViewer(src) {
@@ -1776,54 +1811,65 @@ function renderQuickGifts(itens = []) {
     }).join("");
 }
 
-async function carregarPresentes() {
-    giftList.innerHTML = "Carregando...";
-
-    try {
-        const itens = await garantirPresentesCache();
-
-        renderQuickGifts(itens);
-
-        if (!itens.length) {
-            giftList.innerHTML = `<div class="muted">Nenhum presente cadastrado.</div>`;
-            return;
-        }
-
-        giftList.innerHTML = itens.map((p) => {
-            const custo = Number(p.custoCreditos || 0);
-            const saldo = Number(state.saldoCreditos || 0);
-            const disabled = custo > saldo;
-
-            const img = p.imagemUrl || `/assets/presentes/${p.slug || "presente"}.png`;
-
-            return `
-                <button class="dp-gift" data-id="${p.id}" ${disabled ? "disabled" : ""} type="button">
-                    <img class="gift-icon" src="${img}" alt="${escapeHtml(p.nome)}">
-                    <div>
-                        <span class="sub">${custo} créditos</span>
-                    </div>
-                </button>
-            `;
-        }).join("");
-
-        [...giftList.querySelectorAll("button[data-id]")].forEach((btn) => {
-            btn.addEventListener("click", async () => {
-                const presenteId = btn.getAttribute("data-id");
-                if (!presenteId || btn.disabled) return;
-
-                try {
-                    btn.disabled = true;
-                    await enviarPresente(presenteId);
-                } finally {
-                    btn.disabled = false;
-                }
-            });
-        });
-    } catch (e) {
-        if (enforcePremiumFromError(e)) return;
-        giftList.innerHTML = `<div class="muted">Erro: ${escapeHtml(e.message || "erro ao carregar presentes")}</div>`;
+function updateGiftSelection(error) {
+    if (error !== undefined) giftError = error;
+    error = giftError;
+    const gift = (state.presentesCache || []).find((p) => String(p.id) === selectedGiftId);
+    const affordable = !!gift && Number(gift.custoCreditos || 0) <= Number(state.saldoCreditos || 0);
+    giftList?.querySelectorAll(".dp-gift").forEach((button) => {
+        const selected = button.dataset.id === selectedGiftId;
+        button.classList.toggle("selected", selected);
+        button.setAttribute("aria-pressed", String(selected));
+        button.disabled = giftSending;
+    });
+    if (giftBalance) giftBalance.textContent = `${Number(state.saldoCreditos || 0).toLocaleString("pt-BR")} créditos`;
+    if (giftSend) {
+        giftSend.disabled = giftSending || !gift || !affordable || !state.chatLiberado;
+        giftSend.textContent = giftSending ? "Enviando…" : "🎁 Enviar presente";
+    }
+    if (giftClose) giftClose.disabled = giftSending;
+    if (giftFeedback) {
+        giftFeedback.textContent = error || (!state.chatLiberado ? "Libere seu acesso ao chat para presentear." : gift && !affordable ? "Saldo insuficiente para este presente." : gift ? `Presente selecionado · ${Number(gift.custoCreditos || 0).toLocaleString("pt-BR")} créditos` : "Selecione um presente para continuar.");
+        giftFeedback.classList.toggle("error", !!error || (!!gift && !affordable));
     }
 }
+async function carregarPresentes() {
+    selectedGiftId = null;
+    giftList.innerHTML = '<div class="gift-empty">Carregando presentes…</div>';
+    updateGiftSelection("");
+    try {
+        const itens = await garantirPresentesCache();
+        renderQuickGifts(itens);
+        if (!itens.length) { giftList.innerHTML = '<div class="gift-empty">Nenhum presente disponível no momento.</div>'; return; }
+        giftList.innerHTML = itens.map((p) => {
+            const custo = Number(p.custoCreditos || 0);
+            const img = p.imagemUrl || `/assets/presentes/${p.slug || "presente"}.png`;
+            return `<button class="dp-gift" data-id="${escapeHtml(String(p.id))}" aria-pressed="false" aria-label="${escapeHtml(p.nome || "Presente")}, ${custo} créditos" type="button">
+                <img class="gift-icon" src="${escapeHtml(img)}" alt="${escapeHtml(p.nome || "Presente")}">
+                <span class="gift-price">💎 ${custo.toLocaleString("pt-BR")}</span><span class="gift-check" aria-hidden="true">✓</span>
+            </button>`;
+        }).join("");
+        giftList.querySelectorAll(".dp-gift").forEach((button) => button.addEventListener("click", () => {
+            if (giftSending) return;
+            selectedGiftId = button.dataset.id;
+            updateGiftSelection("");
+        }));
+        updateGiftSelection();
+    } catch (error) {
+        giftList.innerHTML = '<div class="gift-empty">Não foi possível carregar os presentes.<button type="button" id="giftRetry">Tentar novamente</button></div>';
+        document.getElementById("giftRetry")?.addEventListener("click", () => { state.presentesCache = null; void carregarPresentes(); });
+        updateGiftSelection(error?.message || "Tente novamente.");
+    }
+}
+giftSend?.addEventListener("click", async () => {
+    if (giftSending || giftSend.disabled || !selectedGiftId) return;
+    const id = selectedGiftId;
+    giftSending = true; updateGiftSelection("");
+    let error = "";
+    try { await enviarPresente(id); }
+    catch (failure) { error = failure?.message || "Não foi possível enviar o presente."; await atualizarStatusChat(); }
+    finally { giftSending = false; updateGiftSelection(error); }
+});
 
 quickGiftsBar?.addEventListener("click", async (e) => {
     const btn = e.target.closest(".quickGiftBtn");
@@ -1856,32 +1902,15 @@ quickGiftsBar?.addEventListener("click", async (e) => {
 });
 
 async function enviarPresente(presenteId) {
-    try {
-        const r = await apiFetch(API.enviarPresente, {
-            method: "POST",
-            body: { conversaId: state.conversaId, presenteId },
-        });
-
-        if (typeof r?.saldoCreditos === "number") {
-            state.saldoCreditos = Number(r.saldoCreditos);
-            if (minutosPill) minutosPill.textContent = `💰 Créditos: ${state.saldoCreditos}`;
-            if (saldoCreditosEl) saldoCreditosEl.textContent = `${state.saldoCreditos}`;
-        }
-
-        closeGiftModal();
-        await carregarMensagens({ forceRender: true });
-
-        return r;
-    } catch (e) {
-        if (e?.status === 402 && e?.data?.code === "SALDO_INSUFICIENTE") {
-            alert("Saldo insuficiente pra enviar esse presente.");
-            return;
-        }
-
-        if (enforcePremiumFromError(e)) return;
-
-        alert("Erro ao enviar presente: " + (e?.message || "erro"));
+    const r = await apiFetch(API.enviarPresente, { method: "POST", body: { conversaId: state.conversaId, presenteId } });
+    if (typeof r?.saldoCreditos === "number") {
+        state.saldoCreditos = r.saldoCreditos;
+        if (minutosPill) minutosPill.textContent = `💰 Créditos: ${state.saldoCreditos}`;
+        if (saldoCreditosEl) saldoCreditosEl.textContent = `${state.saldoCreditos}`;
     }
+    closeGiftModal(true);
+    await carregarMensagens({ forceRender: true });
+    return r;
 }
 
 // ==============================
@@ -1931,23 +1960,20 @@ async function startMedia() {
     }
 }
 
-function getIceServers() {
-    const stun = { urls: "stun:stun.l.google.com:19302" };
-    const turn = {
-        urls: [
-            "turn:desejoproibido.app:3478?transport=udp",
-            "turn:desejoproibido.app:3478?transport=tcp",
-        ],
-        username: "dpturn",
-        credential: "dpturn123",
-    };
-    return [stun, turn];
+async function getIceServers() {
+    const fallback = [{ urls: "stun:stun.l.google.com:19302" }];
+    try {
+        const config = await apiFetch("/conversas/ice-servers");
+        return Array.isArray(config?.iceServers) ? config.iceServers : fallback;
+    } catch {
+        return fallback;
+    }
 }
 
 async function createPeerIfNeeded() {
     if (state.pc) return;
 
-    const pc = new RTCPeerConnection({ iceServers: getIceServers() });
+    const pc = new RTCPeerConnection({ iceServers: await getIceServers() });
     state.pc = pc;
 
     if (state.localStream) {
@@ -1982,6 +2008,8 @@ async function createPeerIfNeeded() {
     pc.onconnectionstatechange = () => {
         console.log("[webrtc] connectionState:", pc.connectionState);
         const st = pc.connectionState;
+        if (st === "connected" && state.sessaoId) socket.emit("call:connected", { sessaoId: state.sessaoId, roomId: state.roomId });
+        if (st === "failed" || st === "disconnected") void hangup();
         if (!callSub) return;
         if (st === "connected") callSub.textContent = "Conectado ✅";
         if (st === "disconnected") callSub.textContent = "Desconectado…";
@@ -1997,13 +2025,14 @@ async function ensurePeerAndMedia() {
 function joinRoomNow() {
     if (!state.roomId) return;
     console.log("[socket] joinRoom", state.roomId);
-    socket.emit("joinRoom", { roomId: state.roomId });
+    socket.emit("joinRoom", { roomId: state.roomId, sessaoId: state.sessaoId });
 }
 
 async function createOfferOnce() {
     if (state.callerOfferSent) return;
     if (!state.pc) await createPeerIfNeeded();
 
+    state.callerOfferSent = true;
     const offer = await state.pc.createOffer();
     await state.pc.setLocalDescription(offer);
 
@@ -2040,6 +2069,7 @@ async function endCallLocal() {
         clearOfferRetry();
 
         state.callActive = false;
+        state.pendingCallIce = [];
         state.calleeReady = false;
         state.callerOfferSent = false;
 
@@ -2149,7 +2179,7 @@ const UPLOAD_PRESET = "desejoproibido";
 // FOTO
 btnFoto?.addEventListener("click", () => {
     if (!state.conversaId) return;
-    if (!state.premiumAtivo && !state.chatLiberado) {
+    if (!state.chatLiberado) {
         showCreditWall();
         return;
     }
@@ -2406,7 +2436,7 @@ async function iniciarGravacao(ev) {
 
     if (!state.conversaId) return;
 
-    if (!state.premiumAtivo && !state.chatLiberado) {
+    if (!state.chatLiberado) {
         showCreditWall();
         return;
     }
@@ -2733,8 +2763,10 @@ setInterval(async () => {
 }, 10000);
 
 setInterval(() => {
+    if (document.hidden) return;
+    carregarConversas({ silent: true });
     if (state.conversaId) carregarMensagens({ silent: true });
-}, 4000);
+}, 2500);
 
 async function apagarMensagem(mensagemId) {
     if (!mensagemId) return;

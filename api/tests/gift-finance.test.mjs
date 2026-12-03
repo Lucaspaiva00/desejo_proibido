@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { splitCreatorCredits } from '../src/utils/creatorFinance.js';
+import { splitCreatorCredits, creditsToCentavos } from '../src/utils/creatorFinance.js';
 
 function response() { return { code: 200, status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } }; }
 function fixture({ balance = 100, failMessage = false } = {}) {
@@ -29,6 +29,7 @@ function fixture({ balance = 100, failMessage = false } = {}) {
         giftCredito: { create: async () => {} },
         mensagem: { create: async () => { if (failMessage) throw Error('Falha simulada'); draft.messages++; } },
         conversa: { update: async () => {} },
+        conversaOculta: { deleteMany: async () => {} },
       };
       const result = await fn(tx);
       state = draft;
@@ -36,7 +37,7 @@ function fixture({ balance = 100, failMessage = false } = {}) {
     },
   };
   const source = readFileSync(new URL('../src/controllers/presente.controller.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replaceAll('export async function', 'async function');
-  const context = vm.createContext({ prisma, splitCreatorCredits, ensureWallet: async () => {}, console: { error() {} }, Date, Number, String });
+  const context = vm.createContext({ prisma, splitCreatorCredits, creditsToCentavos, ensureWallet: async () => {}, console: { error() {} }, Date, Number, String });
   vm.runInContext(source, context);
   return { send: context.enviarPresente, state: () => state };
 }

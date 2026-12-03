@@ -1,7 +1,7 @@
 // src/controllers/presente.controller.js
 import { prisma } from "../prisma.js";
 import { ensureWallet } from "../utils/wallet.js";
-import { splitCreatorCredits } from "../utils/creatorFinance.js";
+import { splitCreatorCredits, creditsToCentavos } from "../utils/creatorFinance.js";
 
 export async function listarPresentes(req, res) {
   try {
@@ -52,7 +52,7 @@ export async function enviarPresente(req, res) {
     if (!Number.isInteger(custo) || custo < 0) return res.status(400).json({ erro: "Custo do presente inválido" });
     const split = splitCreatorCredits(custo);
 
-    const { enviado, saldoDepois } = await prisma.$transaction(async (tx) => {
+    const { enviado, saldoDepois, saldoDestinataria } = await prisma.$transaction(async (tx) => {
       if (custo > 0) {
         const debitado = await tx.wallet.updateMany({
           where: { userId, saldoCreditos: { gte: custo } },
@@ -61,14 +61,15 @@ export async function enviarPresente(req, res) {
         if (debitado.count !== 1) {
           const error = new Error("Saldo insuficiente");
           error.code = "SALDO_INSUFICIENTE";
+          error.saldoCreditos = (await tx.wallet.findUnique({ where: { userId }, select: { saldoCreditos: true } }))?.saldoCreditos ?? 0;
           throw error;
         }
-        await tx.walletTx.create({ data: { userId, tipo: "DEBIT", origem: "PRESENTE", valor: custo, refId: presenteId } });
       }
       const enviado = await tx.presenteEnviado.create({
         data: { presenteId, conversaId, deUsuarioId: userId, paraUsuarioId, minutos: presente.minutos || 0, custoCreditos: custo },
       });
       if (custo > 0) {
+        await tx.walletTx.create({ data: { userId, tipo: "DEBIT", origem: "PRESENTE", valor: custo, refId: enviado.id } });
         await tx.wallet.upsert({ where: { userId: paraUsuarioId }, update: {}, create: { userId: paraUsuarioId, saldoCreditos: 0 } });
         if (split.criadora > 0) {
           await tx.wallet.update({ where: { userId: paraUsuarioId }, data: { saldoCreditos: { increment: split.criadora } } });
@@ -87,14 +88,23 @@ export async function enviarPresente(req, res) {
       });
       await tx.conversa.update({ where: { id: conversaId }, data: { atualizadoEm: new Date() } });
       const wallet = await tx.wallet.findUnique({ where: { userId }, select: { saldoCreditos: true } });
-      return { enviado, saldoDepois: wallet?.saldoCreditos ?? 0 };
+      const destinataria = await tx.wallet.findUnique({ where: { userId: paraUsuarioId }, select: { saldoCreditos: true } });
+      await tx.conversaOculta.deleteMany({ where: { conversaId } });
+      return { enviado, saldoDepois: wallet?.saldoCreditos ?? 0, saldoDestinataria: destinataria?.saldoCreditos ?? 0 };
     });
 
+    // Notifica somente depois de confirmar todos os lançamentos da transação.
+    try {
+      const emitToUser = req.app?.get('io')?._dp?.emitToUser;
+      emitToUser?.(userId, 'wallet:update', { saldoCreditos: saldoDepois });
+      emitToUser?.(paraUsuarioId, 'wallet:update', { saldoCreditos: saldoDestinataria });
+    } catch { /* O envio já foi confirmado; falha na notificação não deve sugerir nova cobrança. */ }
     // ✅ devolve saldo pro front (se teve débito)
     return res.json({
       ok: true,
       enviado,
       valorRecebidoCreditos: split.criadora,
+      valorRecebidoCentavos: creditsToCentavos(split.criadora),
       taxaPlataformaCreditos: split.plataforma,
       saldoCreditos: saldoDepois, // pode vir null se custo=0
     });

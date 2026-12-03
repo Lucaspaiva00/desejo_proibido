@@ -22,7 +22,7 @@ ENTREGUE NESTE PACOTE
 - Backfill opcional para criadoras 18+ que já tinham histórico de live antes do fluxo de aprovação.
 
 VARIÁVEIS NOVAS (defaults existentes)
-LIVE_PLATFORM_FEE_PERCENT=30
+Divisão fixa: 60% criadora / 40% plataforma (LIVE_PLATFORM_FEE_PERCENT legado é ignorado).
 CREATOR_CREDITO_VALOR_CENTAVOS=1
 CREATOR_MIN_SAQUE_CREDITOS=5000
 CREATOR_MAX_SAQUE_CREDITOS=10000000

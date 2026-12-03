@@ -566,6 +566,8 @@ model CompraWoo {
 
 model SessaoLigacao {
   id String @id @default(cuid())
+  conversaId String?
+  conectouEm DateTime?
 
   usuarioId String
   usuario   Usuario @relation("LigacaoIniciada", fields: [usuarioId], references: [id], onDelete: Cascade)
@@ -631,6 +633,14 @@ model PreferenciaBusca {
 
   idadeMin Int? @default(18)
   idadeMax Int? @default(99)
+
+  q String?
+  destino String?
+  latitude Float?
+  longitude Float?
+  raioKm Float?
+  destinosRecentes Json?
+  local String @default("qualquer")
 
   cidade String?
   estado String?

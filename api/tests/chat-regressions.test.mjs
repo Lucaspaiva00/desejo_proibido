@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { distanceKm as distanciaKm } from '../src/services/searchLocation.js';
 
 function controller(name, prisma) {
   const source = readFileSync(new URL(`../src/controllers/${name}.controller.js`, import.meta.url), 'utf8')
@@ -72,7 +73,6 @@ test('curtidos limita a consulta ao dono, exclui bloqueios nos dois sentidos e n
 });
 
 test('distância para busca por destino lida com 2 km e cruzamento de longitude', () => {
-  const { distanciaKm } = controller('busca', {});
   assert.equal(distanciaKm({ latitude: 0, longitude: 0 }, { latitude: 0, longitude: 0 }), 0);
   assert.ok(distanciaKm({ latitude: 0, longitude: 0 }, { latitude: 0.01, longitude: 0 }) < 2);
   assert.ok(distanciaKm({ latitude: 0, longitude: 0 }, { latitude: 0.03, longitude: 0 }) > 2);

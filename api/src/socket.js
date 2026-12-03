@@ -1,11 +1,10 @@
 // src/socket.js
+import { maskContacts } from "./utils/antiContato.js";
 import jwt from "jsonwebtoken";
 import { prisma } from "./prisma.js";
-import { getSaldoCreditos } from "./utils/creditos.js";
-import { debitWallet } from "./utils/wallet.js"; // se existir ok, senão fallback abaixo.
+import { settleVideoCall } from "./services/videoBilling.js";
 import { creatorCanBroadcast } from "./utils/creator.js";
 
-const CUSTO_POR_MINUTO = 10;
 
 function getUserIdFromToken(token) {
   try {
@@ -26,6 +25,7 @@ export function registerSockets(io) {
   // Helpers internos (_dp)
   // ============================
   const userSockets = new Map();   // userId -> Set(socketId)
+  const connectedParticipants = new Map();
   const billingTimers = new Map(); // sessaoId -> intervalId
   const liveHosts = new Map();      // liveId -> Set(socketId)
   const liveViewers = new Map();    // liveId -> Set(socketId)
@@ -100,152 +100,46 @@ export function registerSockets(io) {
     }
   }
 
-  async function safeDebit(userId, amount) {
-    if (typeof debitWallet === "function") {
-      return await debitWallet(userId, amount);
-    }
-
-    await prisma.wallet.upsert({
-      where: { userId },
-      update: {},
-      create: { userId, saldoCreditos: 0 },
-    });
-
-    const wallet = await prisma.wallet.findUnique({ where: { userId } });
-    const saldo = Number(wallet?.saldoCreditos ?? 0);
-
-    if (saldo < amount) {
-      const err = new Error("SALDO_INSUFICIENTE");
-      err.code = "SALDO_INSUFICIENTE";
-      err.saldo = saldo;
-      throw err;
-    }
-
-    const updated = await prisma.wallet.update({
-      where: { userId },
-      data: { saldoCreditos: { decrement: amount } },
-      select: { saldoCreditos: true },
-    });
-
-    return { saldoCreditos: Number(updated?.saldoCreditos ?? 0) };
+  function stopBillingTimer(id) {
+    const timer = billingTimers.get(String(id));
+    if (timer) clearInterval(timer);
+    billingTimers.delete(String(id));
   }
-
-  function stopBillingTimer(sessaoId) {
-    const id = String(sessaoId);
-    const t = billingTimers.get(id);
-    if (t) clearInterval(t);
-    billingTimers.delete(id);
-  }
-
-  async function finalizeSession(sessaoId, motivo = "FINALIZADA") {
-    const id = String(sessaoId);
-
+  async function finalizeSession(id, motivo = "FINALIZADA") {
     stopBillingTimer(id);
-
-    const sessao = await prisma.sessaoLigacao.findUnique({ where: { id } });
-    if (!sessao) return;
-
-    if (sessao.status === "FINALIZADA" || sessao.status === "RECUSADA") {
-      return;
-    }
-
-    await prisma.sessaoLigacao.update({
-      where: { id },
-      data: { status: "FINALIZADA", finalizadoEm: new Date() },
-    });
-
-    io.to(sessao.roomId).emit("call:ended", { sessaoId: id, motivo });
-    emitToUser(sessao.usuarioId, "call:ended", { sessaoId: id, motivo });
-    emitToUser(sessao.alvoId, "call:ended", { sessaoId: id, motivo });
+    connectedParticipants.delete(String(id));
+    const result = await settleVideoCall(prisma, String(id), true);
+    const session = result.session;
+    if (!result.changed) return;
+    for (const uid of [session.usuarioId, session.alvoId]) emitToUser(uid, "call:ended", { sessaoId: session.id, motivo });
+    if (result.balance !== undefined) emitToUser(session.usuarioId, "wallet:update", { saldoCreditos: result.balance });
   }
-
-  async function startBillingTimer(sessaoId) {
-    const id = String(sessaoId);
-
-    if (billingTimers.has(id)) return;
-
-    const sessao = await prisma.sessaoLigacao.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        status: true,
-        roomId: true,
-        usuarioId: true,
-        alvoId: true,
-        aceitouEm: true,
-        segundosConsumidos: true,
-        minutosCobrados: true,
-      },
-    });
-
-    if (!sessao) return;
-    if (sessao.status !== "ATIVA") return;
-
-    let segundos = Number(sessao.segundosConsumidos ?? 0);
-    let minutosCobrados = Number(sessao.minutosCobrados ?? 0);
-
-    const intervalId = setInterval(async () => {
+  function startBillingTimer(id) {
+    if (billingTimers.has(String(id))) return;
+    let busy = false;
+    const timer = setInterval(async () => {
+      if (busy) return;
+      busy = true;
       try {
-        const s = await prisma.sessaoLigacao.findUnique({
-          where: { id },
-          select: { status: true, roomId: true, usuarioId: true, alvoId: true },
-        });
-
-        if (!s || s.status !== "ATIVA") {
+        const result = await settleVideoCall(prisma, String(id));
+        if (result.balance !== undefined) emitToUser(result.session.usuarioId, "wallet:update", { saldoCreditos: result.balance });
+        if (result.ended) {
           stopBillingTimer(id);
-          return;
-        }
-
-        segundos += 1;
-
-        if (segundos % 5 === 0) {
-          await prisma.sessaoLigacao.update({
-            where: { id },
-            data: { segundosConsumidos: segundos },
-          });
-        }
-
-        const minutosAtuais = Math.floor(segundos / 60);
-        while (minutosCobrados < minutosAtuais) {
-          const saldoAntes = await getSaldoCreditos(sessao.usuarioId);
-
-          if (saldoAntes < CUSTO_POR_MINUTO) {
-            await prisma.sessaoLigacao.update({
-              where: { id },
-              data: {
-                status: "FINALIZADA",
-                finalizadoEm: new Date(),
-                segundosConsumidos: segundos,
-                minutosCobrados,
-              },
-            });
-
-            io.to(sessao.roomId).emit("call:ended", { sessaoId: id, motivo: "SALDO_INSUFICIENTE" });
-            emitToUser(sessao.usuarioId, "call:ended", { sessaoId: id, motivo: "SALDO_INSUFICIENTE" });
-            emitToUser(sessao.alvoId, "call:ended", { sessaoId: id, motivo: "SALDO_INSUFICIENTE" });
-
-            stopBillingTimer(id);
-            return;
-          }
-
-          const deb = await safeDebit(sessao.usuarioId, CUSTO_POR_MINUTO);
-
-          minutosCobrados += 1;
-
-          await prisma.sessaoLigacao.update({
-            where: { id },
-            data: { minutosCobrados, segundosConsumidos: segundos },
-          });
-
-          io.to(sessao.roomId).emit("wallet:update", { saldoCreditos: deb?.saldoCreditos });
-          emitToUser(sessao.usuarioId, "wallet:update", { saldoCreditos: deb?.saldoCreditos });
-        }
-      } catch (e) {
-        console.error("billing timer error:", e?.message || e);
-      }
+          connectedParticipants.delete(String(id));
+          for (const uid of [result.session.usuarioId, result.session.alvoId]) emitToUser(uid, "call:ended", { sessaoId: String(id), motivo: "SALDO_INSUFICIENTE" });
+        } else if (!result.changed) stopBillingTimer(id);
+      } catch (error) { console.error("Erro na cobrança da chamada", error?.code || error?.message); }
+      finally { busy = false; }
     }, 1000);
-
-    billingTimers.set(id, intervalId);
+    timer.unref?.();
+    billingTimers.set(String(id), timer);
+  }
+  async function authorizedCall(socket, payload) {
+    if (!socket.data.authenticated || !payload?.sessaoId) return null;
+    const session = await prisma.sessaoLigacao.findUnique({ where: { id: String(payload.sessaoId) } });
+    if (!session || session.tipo !== "VIDEO" || ![session.usuarioId, session.alvoId].includes(socket.data.userId)) return null;
+    if (payload.roomId && payload.roomId !== session.roomId) return null;
+    return session;
   }
 
 
@@ -317,26 +211,40 @@ export function registerSockets(io) {
         if (!set || set.size === 0) markOfflineIfNoSockets(uid);
       }
     }
-  }, Math.max(5000, Math.floor(PRESENCE_TIMEOUT_MS / 2)));
+  }, Math.max(5000, Math.floor(PRESENCE_TIMEOUT_MS / 2))).unref?.();
+
+  const bootTime = new Date();
+  prisma.sessaoLigacao.updateMany({ where: { tipo: "VIDEO", status: { in: ["TOCANDO", "ATIVA"] }, iniciadoEm: { lt: bootTime } }, data: { status: "FINALIZADA", finalizadoEm: bootTime } }).catch(() => {});
+  const expiry = setInterval(async () => {
+    try {
+      const expired = await prisma.sessaoLigacao.findMany({ where: { tipo: "VIDEO", OR: [
+        { status: "TOCANDO", iniciadoEm: { lt: new Date(Date.now() - 45000) } },
+        { status: "ATIVA", conectouEm: null, aceitouEm: { lt: new Date(Date.now() - 30000) } },
+      ] }, select: { id: true } });
+      for (const session of expired) await finalizeSession(session.id, "TEMPO_ESGOTADO");
+    } catch {}
+  }, 3000);
+  expiry.unref?.();
+  const shutdownCalls = () => { clearInterval(expiry); for (const id of billingTimers.keys()) stopBillingTimer(id); };
+  io.engine.on("close", shutdownCalls);
 
   // ============================
   // Socket connection
   // ============================
+  io.use(async (socket, next) => {
+    try {
+      const userId = getUserIdFromToken(socket.handshake.auth?.token || socket.handshake.query?.token);
+      if (!userId) return next(new Error("Sessão inválida"));
+      const user = await prisma.usuario.findUnique({ where: { id: userId }, select: { ativo: true, banGlobal: true } });
+      if (!user?.ativo || (user.banGlobal?.ativo && (!user.banGlobal.ate || user.banGlobal.ate > new Date()))) return next(new Error("Acesso bloqueado"));
+      socket.data.userId = userId;
+      socket.data.authenticated = true;
+      next();
+    } catch { next(new Error("Falha ao autenticar conexão")); }
+  });
   io.on("connection", async (socket) => {
     try {
-      const token =
-        socket.handshake.auth?.token ||
-        socket.handshake.query?.token ||
-        "";
-
-      const tokenUserId = getUserIdFromToken(token);
-      let userId = tokenUserId;
-      socket.data.authenticated = !!tokenUserId;
-
-      if (!userId) {
-        userId = socket.handshake.auth?.userId || socket.handshake.query?.userId || null;
-      }
-
+      const userId = socket.data.userId;
       if (userId) {
         addUserSocket(userId, socket.id);
         socket.data.userId = String(userId);
@@ -348,6 +256,7 @@ export function registerSockets(io) {
       socket.on("disconnect", async () => {
         const uid = socket.data.userId;
         if (uid) removeUserSocket(uid, socket.id);
+        if (socket.data.callId) await finalizeSession(socket.data.callId, "DESCONECTADO").catch(() => {});
 
         for (const [liveId, set] of [...liveViewers.entries()]) {
           if (!set.has(socket.id)) continue;
@@ -397,9 +306,15 @@ export function registerSockets(io) {
       // ============================
       // Rooms
       // ============================
-      socket.on("joinRoom", ({ roomId }) => {
-        if (!roomId) return;
-        socket.join(roomId);
+      socket.on("joinRoom", async (payload = {}, ack = () => {}) => {
+        try {
+          const session = payload.sessaoId ? await authorizedCall(socket, payload) : await prisma.sessaoLigacao.findFirst({ where: { roomId: String(payload.roomId || ""), tipo: "VIDEO", status: { in: ["TOCANDO", "ATIVA"] }, OR: [{ usuarioId: userId }, { alvoId: userId }] } });
+          if (!session || !["TOCANDO", "ATIVA"].includes(session.status)) return ack({ ok: false, error: "Sem acesso à chamada" });
+          await socket.join(session.roomId);
+          socket.data.callId = session.id;
+          ack({ ok: true, status: session.status });
+          if (session.status === "ATIVA") emitToUser(session.usuarioId, "call:ready", { sessaoId: session.id });
+        } catch { ack({ ok: false, error: "Não foi possível entrar na chamada" }); }
       });
 
       // ============================
@@ -504,7 +419,7 @@ export function registerSockets(io) {
       socket.on("live:chat", async ({ liveId, texto } = {}, ack = () => {}) => {
         try {
           const uid = socket.data.userId;
-          const msg = String(texto || "").trim().slice(0, 500);
+          const msg = maskContacts(String(texto || "").trim().slice(0, 500));
           if (!socket.data.authenticated || !uid || !liveId || !msg) return ack({ ok: false });
           const permitido = inMap(liveHosts, liveId, socket.id) || inMap(liveViewers, liveId, socket.id);
           if (!permitido) return ack({ ok: false, error: "Fora da live" });
@@ -557,38 +472,42 @@ export function registerSockets(io) {
         }
       });
 
-      // ============================
-      // ✅ READY handshake
-      // ============================
-      socket.on("call:ready", ({ roomId, sessaoId }) => {
-        if (!roomId) return;
-        socket.to(roomId).emit("call:ready", { sessaoId });
+      for (const event of ["call:ready", "call:offer", "call:answer", "call:ice"]) {
+        socket.on(event, async (payload = {}, ack = () => {}) => {
+          try {
+            const session = await authorizedCall(socket, payload);
+            if (!session || session.status !== "ATIVA") return ack({ ok: false, error: "Sem acesso à chamada" });
+            if ((event === "call:offer" && session.usuarioId !== userId) || (event === "call:answer" && session.alvoId !== userId)) return ack({ ok: false });
+            const other = session.usuarioId === userId ? session.alvoId : session.usuarioId;
+            emitToUser(other, event, { sessaoId: session.id, ...(event === "call:ice" ? { candidate: payload.candidate } : event === "call:ready" ? {} : { sdp: payload.sdp }) });
+            ack({ ok: true });
+          } catch { ack({ ok: false }); }
+        });
+      }
+      socket.on("call:connected", async (payload = {}, ack = () => {}) => {
+        try {
+          const session = await authorizedCall(socket, payload);
+          if (!session || session.status !== "ATIVA") return ack({ ok: false });
+          const participants = connectedParticipants.get(session.id) || new Set();
+          participants.add(userId); connectedParticipants.set(session.id, participants);
+          if (participants.has(session.usuarioId) && participants.has(session.alvoId)) {
+            await prisma.sessaoLigacao.updateMany({ where: { id: session.id, status: "ATIVA", conectouEm: null }, data: { conectouEm: new Date() } });
+            startBillingTimer(session.id);
+          }
+          ack({ ok: true });
+        } catch { ack({ ok: false }); }
+      });
+      socket.on("call:hangup", async (payload = {}, ack = () => {}) => {
+        try {
+          const session = await authorizedCall(socket, payload);
+          if (!session) return ack({ ok: false });
+          await finalizeSession(session.id); ack({ ok: true });
+        } catch { ack({ ok: false }); }
       });
 
-      // ============================
-      // WebRTC signaling relay
-      // ============================
-      socket.on("call:offer", ({ roomId, sdp, sessaoId }) => {
-        if (!roomId || !sdp) return;
-        socket.to(roomId).emit("call:offer", { sdp, sessaoId });
-      });
-
-      socket.on("call:answer", ({ roomId, sdp, sessaoId }) => {
-        if (!roomId || !sdp) return;
-        socket.to(roomId).emit("call:answer", { sdp, sessaoId });
-      });
-
-      socket.on("call:ice", ({ roomId, candidate, sessaoId }) => {
-        if (!roomId || !candidate) return;
-        socket.to(roomId).emit("call:ice", { candidate, sessaoId });
-      });
-
-      socket.on("call:hangup", async ({ sessaoId }) => {
-        if (!sessaoId) return;
-        await finalizeSession(sessaoId, "FINALIZADA");
-      });
     } catch (e) {
       console.error("socket connection error:", e?.message || e);
     }
   });
+  return shutdownCalls;
 }

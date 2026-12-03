@@ -1,7 +1,9 @@
 // src/controllers/conversa.controller.js
+import { maskContacts } from "../utils/antiContato.js";
 import { prisma } from "../prisma.js";
 import { getOrCreateTranslation } from "../services/translate.service.js";
 import { buildPublicUrl } from "../utils/cloudinary.js";
+import { canSendInChat } from "../utils/wallet.js";
 
 const CHAT_UNLOCK_CREDITS = Number(process.env.CHAT_UNLOCK_CREDITS || 10);
 
@@ -87,10 +89,10 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
         };
     }
 
-    const original = (m.textoOriginal ?? m.texto ?? "").trim();
+    const original = maskContacts((m.textoOriginal ?? m.texto ?? "").trim());
     const idiomaOriginal = m.idiomaOriginal || "pt";
 
-    let textoExibido = m.texto ?? original;
+    let textoExibido = maskContacts(m.texto ?? original);
 
     if (shouldTranslateMessage(m) && original && idiomaDestino && idiomaDestino !== idiomaOriginal) {
         const t = await getOrCreateTranslation({
@@ -99,7 +101,7 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
             textoOriginal: original,
             idiomaOriginal,
         });
-        if (t) textoExibido = t;
+        if (t) textoExibido = maskContacts(t);
     }
 
     let thumbUrl = null;
@@ -126,6 +128,7 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
         const canSeeOriginal = !locked || (await alreadyUnlockedMedia(viewerId, m.id));
 
         if (canSeeOriginal) {
+            locked = false;
             const { publicId, format } = splitPath(m.mediaPath);
 
             if (publicId) {
@@ -145,6 +148,7 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
         const canHearOriginal = !locked || (await alreadyUnlockedMedia(viewerId, m.id));
 
         if (canHearOriginal) {
+            locked = false;
             const { publicId, format } = splitPath(m.mediaPath);
             if (publicId) {
                 audioUrl = buildPublicUrl({
@@ -161,8 +165,10 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
 
     return {
         ...m,
-        texto: m.texto ?? original,
-        textoOriginal: m.textoOriginal ?? original,
+        mediaPath: locked ? null : m.mediaPath,
+        thumbPath: locked ? null : m.thumbPath,
+        texto: maskContacts(m.texto ?? original),
+        textoOriginal: original,
         idiomaOriginal,
         textoExibido,
         thumbUrl,
@@ -249,6 +255,12 @@ export async function listarConversas(req, res) {
     });
 
     const liberadasSet = new Set(unlocks.map((u) => u.refId));
+    const naoLidas = await prisma.mensagem.groupBy({
+        by: ["conversaId"],
+        where: { conversaId: { in: conversaIds }, autorId: { not: userId }, lidaEm: null },
+        _count: { _all: true },
+    });
+    const naoLidasPorConversa = new Map(naoLidas.map((row) => [row.conversaId, row._count._all]));
 
     const lastByConversa = new Map();
     for (const m of ultimas) {
@@ -261,9 +273,9 @@ export async function listarConversas(req, res) {
             continue;
         }
 
-        const original = (m.textoOriginal ?? m.texto ?? "").trim();
+        const original = maskContacts((m.textoOriginal ?? m.texto ?? "").trim());
         const from = m.idiomaOriginal || "pt";
-        let textoExibido = m.texto ?? original;
+        let textoExibido = maskContacts(m.texto ?? original);
 
         if (m.tipo === "TEXTO" && original && idiomaDestino && idiomaDestino !== from) {
             const t = await getOrCreateTranslation({
@@ -272,11 +284,11 @@ export async function listarConversas(req, res) {
                 textoOriginal: original,
                 idiomaOriginal: from,
             });
-            if (t) textoExibido = t;
+            if (t) textoExibido = maskContacts(t);
         }
 
         lastByConversa.set(m.conversaId, {
-            texto: m.texto ?? original,
+            texto: maskContacts(m.texto ?? original),
             textoExibido,
             criadoEm: m.criadoEm,
         });
@@ -303,6 +315,7 @@ export async function listarConversas(req, res) {
             id: c.id,
             atualizadoEm: c.atualizadoEm,
             chatLiberado: liberadasSet.has(c.id),
+            naoLidas: naoLidasPorConversa.get(c.id) || 0,
             outroUsuarioId: outroId,
             outro,
             ultimaMensagem: ultima,
@@ -330,7 +343,7 @@ export async function mensagensDaConversa(req, res) {
 
     const mensagens = await prisma.mensagem.findMany({
         where: { conversaId },
-        orderBy: { criadoEm: "asc" },
+        orderBy: [{ criadoEm: "desc" }, { id: "desc" }],
         take: 200,
         select: {
             id: true,
@@ -355,7 +368,7 @@ export async function mensagensDaConversa(req, res) {
     });
 
     const mapped = [];
-    for (const m of mensagens) {
+    for (const m of mensagens.reverse()) {
         mapped.push(await mapMensagemParaUsuario(m, idiomaDestino, userId));
     }
 
@@ -402,7 +415,7 @@ export async function statusConversa(req, res) {
     if (!conv) return res.status(404).json({ erro: "Conversa não encontrada" });
     if (!assertParteDaConversa(conv, userId)) return res.status(403).json({ erro: "Sem acesso" });
 
-    const chatLiberado = await isChatLiberadoParaUsuario(conversaId, userId);
+    const chatLiberado = await canSendInChat(conversaId, userId);
     const saldoCreditos = await getSaldoCreditos(userId);
 
     return res.json({

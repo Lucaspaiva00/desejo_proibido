@@ -1,3 +1,4 @@
+import { maskContacts } from "../utils/antiContato.js";
 import { prisma } from "../prisma.js";
 import { getOrCreateTranslation } from "../services/translate.service.js";
 
@@ -52,7 +53,7 @@ export async function traduzirMensagem(req, res) {
             return res.status(403).json({ erro: "Sem acesso a esta conversa" });
         }
 
-        const textoBase = mensagem.textoOriginal || mensagem.texto || "";
+        const textoBase = maskContacts(mensagem.textoOriginal || mensagem.texto || "");
 
         const traducao = await getOrCreateTranslation({
             mensagemId: mensagem.id,
@@ -65,7 +66,7 @@ export async function traduzirMensagem(req, res) {
             mensagemId: mensagem.id,
             idiomaDestino,
             textoOriginal: textoBase,
-            textoTraduzido: traducao || textoBase,
+            textoTraduzido: maskContacts(traducao || textoBase),
         });
     } catch (e) {
         return res.status(500).json({

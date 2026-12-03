@@ -5,7 +5,8 @@ function clampInt(value, min, max, fallback) {
 }
 
 export function creatorCommissionPercent() {
-  return clampInt(process.env.LIVE_PLATFORM_FEE_PERCENT, 0, 90, 40);
+  // Regra comercial confirmada: 60% para a criadora e 40% para a plataforma.
+  return 40;
 }
 
 export function creditValueCentavos() {
@@ -35,6 +36,7 @@ export function creditsToCentavos(credits) {
 export function publicFinanceConfig() {
   return {
     taxaPlataformaPercent: creatorCommissionPercent(),
+    percentualCriadora: 100 - creatorCommissionPercent(),
     creditoValorCentavos: creditValueCentavos(),
     saqueMinimoCreditos: minPayoutCredits(),
     saqueMaximoCreditos: maxPayoutCredits(),
