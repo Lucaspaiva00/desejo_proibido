@@ -51,6 +51,9 @@ test('ligação valida acesso, sinaliza destinatário e protege sala/encerrament
   const starts = await Promise.all([request(a, '/iniciar', { conversaId: chat.id }), request(a, '/iniciar', { conversaId: chat.id })]);
   assert.deepEqual(starts.map((r) => r.status).sort(), [200, 409]);
   const call = starts.find((r) => r.status === 200).data;
+  const notice = await prisma.mensagem.findFirst({ where: { conversaId: chat.id, tipo: 'SISTEMA' }, orderBy: { criadoEm: 'desc' } });
+  assert.equal(notice.texto, 'Chamada privada iniciada');
+  assert.equal(notice.metaJson.evento, 'CHAMADA_PRIVADA_INICIADA');
   assert.equal((await incoming).sessaoId, call.sessaoId);
   assert.equal((await request(b, '/pendentes')).data[0].sessaoId, call.sessaoId);
   assert.equal((await request(c, `/${call.sessaoId}/status`)).status, 403);

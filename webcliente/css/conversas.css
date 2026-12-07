@@ -1923,3 +1923,6 @@ body.dp-no-context-menu {
 .gift-empty button { display: block; margin: 12px auto 0; color: #e8be5a; background: none; border: 0; padding: 10px; cursor: pointer; }
 #giftOverlay[data-mode="transfer"] .gift-footer, #giftOverlay[data-mode="transfer"] .gift-subtitle { display: none; }
 @media (max-width: 340px) { #giftOverlay[data-mode="gifts"] .dp-gifts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.privateCallNotice{display:flex;align-items:center;gap:8px}
+.privateCallIcon{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;flex-shrink:0;border-radius:50%;background:#211b0d;color:#e8be5a}
