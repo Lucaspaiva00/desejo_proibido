@@ -313,7 +313,10 @@ export function registerSockets(io) {
           await socket.join(session.roomId);
           socket.data.callId = session.id;
           ack({ ok: true, status: session.status });
-          if (session.status === "ATIVA") emitToUser(session.usuarioId, "call:ready", { sessaoId: session.id });
+          // The receiver must have its peer/media ready before SDP negotiation.
+          const room = io.sockets.adapter.rooms.get(session.roomId);
+          const receiverReady = [...(room || [])].some((id) => io.sockets.sockets.get(id)?.data.userId === session.alvoId);
+          if (session.status === "ATIVA" && receiverReady) emitToUser(session.usuarioId, "call:ready", { sessaoId: session.id });
         } catch { ack({ ok: false, error: "Não foi possível entrar na chamada" }); }
       });
 

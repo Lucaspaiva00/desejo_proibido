@@ -479,17 +479,7 @@ socket.on("call:accepted", async (p) => {
 
     if (callSub) callSub.textContent = "Aceita ✅ aguardando entrada do outro…";
     state.callActive = true;
-
-    setTimeout(async () => {
-        if (!state.calleeReady && state.sessaoId) {
-            console.warn("READY não chegou, tentando offer por fallback…");
-            try {
-                await ensurePeerAndMedia();
-                await createOfferOnce();
-                scheduleOfferRetry();
-            } catch { }
-        }
-    }, 2000);
+    // The receiver announces READY only after camera/microphone preparation.
 });
 
 socket.on("call:declined", async () => {
@@ -2230,6 +2220,7 @@ let audioChunks = [];
 let audioStream = null;
 let isRecordingAudio = false;
 let isAudioStarting = false;
+let audioGestureVersion = 0;
 let audioPressStartedAt = 0;
 let activeAudioPointerId = null;
 let audioWasCanceled = false;
@@ -2443,8 +2434,11 @@ async function iniciarGravacao(ev) {
 
     if (isRecordingAudio || isAudioStarting) return;
 
+    const gestureVersion = ++audioGestureVersion;
+    const conversationId = state.conversaId;
     try {
         isAudioStarting = true;
+        attachAudioDragListeners();
         activeAudioPointerId = ev?.pointerId ?? null;
         audioPressStartedAt = Date.now();
         audioWasCanceled = false;
@@ -2463,7 +2457,14 @@ async function iniciarGravacao(ev) {
             throw new Error("getUserMedia não suportado neste navegador");
         }
 
-        audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const captured = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (gestureVersion !== audioGestureVersion || conversationId !== state.conversaId || document.hidden) {
+            captured.getTracks().forEach((track) => track.stop());
+            if (gestureVersion === audioGestureVersion) cancelarGravacao();
+            return;
+        }
+        audioStream = captured;
+        audioPressStartedAt = Date.now();
 
         const mimeType = getSupportedAudioMimeType();
         mediaRecorder = mimeType
@@ -2496,6 +2497,7 @@ async function iniciarGravacao(ev) {
         }
     } catch (e) {
         console.error("Erro ao iniciar gravação:", e);
+        if (gestureVersion !== audioGestureVersion) return;
 
         stopAudioTracks();
         mediaRecorder = null;
@@ -2526,7 +2528,7 @@ async function iniciarGravacao(ev) {
 
         alert("Erro ao acessar microfone.");
     } finally {
-        isAudioStarting = false;
+        if (gestureVersion === audioGestureVersion) isAudioStarting = false;
     }
 }
 
@@ -2645,10 +2647,13 @@ function cancelarGravacao(ev) {
     if (ev?.pointerId != null && activeAudioPointerId != null && ev.pointerId !== activeAudioPointerId) {
         return;
     }
+    ++audioGestureVersion;
+    isAudioStarting = false;
     releaseAudioPointerCapture();
 
     if (!mediaRecorder) {
-        audioWasCanceled = false;
+        activeAudioPointerId = null;
+        audioWasCanceled = true;
         detachAudioDragListeners();
         resetAudioUI();
         return;
@@ -2709,11 +2714,12 @@ function handleAudioPointerMove(ev) {
 }
 
 function handleAudioPointerUp(ev) {
-    if (!isRecordingAudio) return;
+    if (!isRecordingAudio && !isAudioStarting) return;
     if (ev?.pointerId != null && activeAudioPointerId != null && ev.pointerId !== activeAudioPointerId) {
         return;
     }
 
+    if (isAudioStarting) { cancelarGravacao(ev); return; }
     const cancelThreshold = getAudioCancelThreshold();
     const canceledBySlide = audioCurrentDeltaX <= -cancelThreshold;
     const canceledByOldButton = isEventOverCancelButton(ev);
@@ -2725,7 +2731,7 @@ function handleAudioPointerUp(ev) {
     }
 }
 function handleAudioPointerCancel(ev) {
-    if (!isRecordingAudio) return;
+    if (!isRecordingAudio && !isAudioStarting) return;
     if (ev?.pointerId != null && activeAudioPointerId != null && ev.pointerId !== activeAudioPointerId) {
         return;
     }
