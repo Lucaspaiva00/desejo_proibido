@@ -16,7 +16,7 @@ const presentes = [
   { nome: "Caixa Presente Preta", imagemUrl: "/assets/presentes/caixa_presente_preta.png", custoCreditos: 50, minutos: 0, ativo: true },
 
   { nome: "Carta de Coração", imagemUrl: "/assets/presentes/carta_coracao_luxo.png", custoCreditos: 18, minutos: 0, ativo: true },
-  { nome: "Cartão VIP", imagemUrl: "/assets/presentes/cartao.png", custoCreditos: 10, minutos: 0, ativo: true },
+  { nome: "Cartão VIP", imagemUrl: "/assets/presentes/cartao.png", custoCreditos: 10, minutos: 0, ativo: false },
   { nome: "Cartas", imagemUrl: "/assets/presentes/cartas.png", custoCreditos: 12, minutos: 0, ativo: true },
   { nome: "Carteira Coração", imagemUrl: "/assets/presentes/carteira_coracao_preta.png", custoCreditos: 35, minutos: 0, ativo: true },
   { nome: "Carteira Premium", imagemUrl: "/assets/presentes/carteira_dinheiro_premium.png", custoCreditos: 60, minutos: 0, ativo: true },
