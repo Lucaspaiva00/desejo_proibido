@@ -41,8 +41,9 @@ export async function statusCriadora(req, res) {
   try {
     const u = await getCreatorUser(req.usuario.id);
     if (!u) return res.status(404).json({ erro: "Usuário não encontrado" });
-    if (!u.ativo || !isFemaleGender(u.perfil?.genero) || !isAdult(u.perfil?.nascimento)) {
-      return res.status(403).json({ erro: "Área da Criadora disponível para perfis femininos maiores de 18 anos." });
+    if (!u.ativo) return res.status(403).json({ erro: "Usuário inválido/inativo", code: "CONTA_INATIVA" });
+    if (!isFemaleGender(u.perfil?.genero) || !isAdult(u.perfil?.nascimento)) {
+      return res.status(403).json({ erro: "Área da Criadora disponível para perfis femininos maiores de 18 anos.", code: "PERFIL_NAO_ELEGIVEL_PARA_CRIADORA" });
     }
     const idade = idadeEmAnos(u.perfil?.nascimento);
     return res.json({

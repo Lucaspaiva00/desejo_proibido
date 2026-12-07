@@ -44,11 +44,12 @@ function atualizarBotoesLocalizacao(ativa) {
 async function alterarLocalizacao(ativa) {
     btnAtivarLocalizacao.disabled = true;
     btnRemoverLocalizacao.disabled = true;
+    msgLocalizacao.textContent = ativa ? "Obtendo localização..." : "Desativando distância...";
     try {
         if (ativa) {
             if (!navigator.geolocation) throw new Error("Este navegador não oferece acesso à localização.");
             const { coords } = await new Promise((resolve, reject) => {
-                navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 10000 });
+                navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 10000, maximumAge: 120000, enableHighAccuracy: false });
             });
             await apiFetch("/perfil/localizacao", {
                 method: "PUT",

@@ -29,7 +29,7 @@ export async function iniciarChamadaPorConversa(req, res) {
     const busy = await tx.sessaoLigacao.findFirst({ where: { tipo: 'VIDEO', status: { in: active }, OR: [{ usuarioId: { in: [a, b] } }, { alvoId: { in: [a, b] } }] } });
     if (busy) { const error = new Error('Um dos participantes já está em chamada.'); error.status = 409; throw error; }
     const session = await tx.sessaoLigacao.create({ data: { usuarioId: me, alvoId: target, conversaId, tipo: 'VIDEO', roomId: gerarRoomId(), status: 'TOCANDO' } });
-    await tx.mensagem.create({ data: { conversaId, autorId: me, tipo: 'SISTEMA', texto: '📹 Iniciou uma ligação de vídeo', metaJson: { sessaoId: session.id } } });
+    await tx.mensagem.create({ data: { conversaId, autorId: me, tipo: 'SISTEMA', texto: 'Chamada privada iniciada', metaJson: { sessaoId: session.id, evento: 'CHAMADA_PRIVADA_INICIADA' } } });
     await tx.conversa.update({ where: { id: conversaId }, data: { atualizadoEm: new Date() } });
     return session;
   });

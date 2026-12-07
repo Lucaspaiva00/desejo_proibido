@@ -288,6 +288,7 @@ export async function listarConversas(req, res) {
         }
 
         lastByConversa.set(m.conversaId, {
+            tipo: m.tipo,
             texto: maskContacts(m.texto ?? original),
             textoExibido,
             criadoEm: m.criadoEm,

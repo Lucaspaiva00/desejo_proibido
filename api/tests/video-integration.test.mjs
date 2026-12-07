@@ -51,6 +51,9 @@ test('ligação valida acesso, sinaliza destinatário e protege sala/encerrament
   const starts = await Promise.all([request(a, '/iniciar', { conversaId: chat.id }), request(a, '/iniciar', { conversaId: chat.id })]);
   assert.deepEqual(starts.map((r) => r.status).sort(), [200, 409]);
   const call = starts.find((r) => r.status === 200).data;
+  const notice = await prisma.mensagem.findFirst({ where: { conversaId: chat.id, tipo: 'SISTEMA' }, orderBy: { criadoEm: 'desc' } });
+  assert.equal(notice.texto, 'Chamada privada iniciada');
+  assert.equal(notice.metaJson.evento, 'CHAMADA_PRIVADA_INICIADA');
   assert.equal((await incoming).sessaoId, call.sessaoId);
   assert.equal((await request(b, '/pendentes')).data[0].sessaoId, call.sessaoId);
   assert.equal((await request(c, `/${call.sessaoId}/status`)).status, 403);
@@ -98,6 +101,24 @@ test('cobrança começa na conexão e é idempotente com saldo protegido', async
   assert.equal(ended.insufficient, true); assert.equal(ended.session.status, 'FINALIZADA');
   assert.equal((await prisma.wallet.findUnique({ where: { userId: a.id } })).saldoCreditos, 0);
   await prisma.wallet.update({ where: { userId: a.id }, data: { saldoCreditos: 100 } });
+});
+
+test('READY aguarda o destinatário entrar com mídia preparada, não apenas aceitar HTTP', async () => {
+  const sa = await socketFor(a), sb = await socketFor(b);
+  const call = (await request(a, '/iniciar', { conversaId: chat.id })).data;
+  await request(b, `/${call.sessaoId}/aceitar`, {});
+  let readyCount = 0;
+  const onReady = (p) => { if (p.sessaoId === call.sessaoId) readyCount++; };
+  sa.on('call:ready', onReady);
+  await emit(sa, 'joinRoom', { sessaoId: call.sessaoId });
+  // A round trip after join orders delivery without an arbitrary sleep.
+  await emit(sa, 'joinRoom', { sessaoId: call.sessaoId });
+  assert.equal(readyCount, 0);
+  const ready = new Promise((resolve) => sa.once('call:ready', resolve));
+  await emit(sb, 'joinRoom', { sessaoId: call.sessaoId });
+  assert.equal((await ready).sessaoId, call.sessaoId);
+  sa.off('call:ready', onReady);
+  await request(a, `/${call.sessaoId}/finalizar`, {});
 });
 
 test('queda do socket de uma chamada encerra sessão e avisa o outro participante', async () => {

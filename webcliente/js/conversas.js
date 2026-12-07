@@ -1,3 +1,4 @@
+import { chatMessageText, isPrivateCallMessage, privateCallIcon } from "./privateCall.js";
 // public/js/conversas.js
 import { apiFetch, logout } from "./api.js";
 
@@ -444,7 +445,7 @@ socket.on("call:ready", async ({ sessaoId }) => {
 socket.on("call:incoming", async (p) => {
     try {
         const nome = p?.de?.nome || "Usuário";
-        const ok = confirm(`📹 ${nome} está te ligando por vídeo. Aceitar?`);
+        const ok = confirm(`Chamada privada de ${nome}. Aceitar?`);
         if (!ok) {
             await apiFetch(`/ligacoes/video/${p.sessaoId}/recusar`, { method: "POST" });
             return;
@@ -458,7 +459,7 @@ socket.on("call:incoming", async (p) => {
         state.calleeReady = true;
         state.callerOfferSent = false;
 
-        openCallOverlay(`📹 Chamada com ${nome}`, "Entrando na sala…");
+        openCallOverlay(`Chamada privada com ${nome}`, "Entrando na sala…");
 
         await ensurePeerAndMedia();
         joinRoomNow();
@@ -479,17 +480,7 @@ socket.on("call:accepted", async (p) => {
 
     if (callSub) callSub.textContent = "Aceita ✅ aguardando entrada do outro…";
     state.callActive = true;
-
-    setTimeout(async () => {
-        if (!state.calleeReady && state.sessaoId) {
-            console.warn("READY não chegou, tentando offer por fallback…");
-            try {
-                await ensurePeerAndMedia();
-                await createOfferOnce();
-                scheduleOfferRetry();
-            } catch { }
-        }
-    }, 2000);
+    // The receiver announces READY only after camera/microphone preparation.
 });
 
 socket.on("call:declined", async () => {
@@ -1214,8 +1205,7 @@ function renderLista() {
     lista.innerHTML = items.map((c) => {
         const nome = c.outro?.perfil?.nome || c.outroNome || c.outro?.email || "Usuário";
         const sub =
-            c.ultimaMensagem?.textoExibido ||
-            c.ultimaMensagem?.texto ||
+            chatMessageText(c.ultimaMensagem) ||
             c.ultimaMensagem ||
             "";
         const active = (state.conversaId === c.id) ? "active" : "";
@@ -1520,8 +1510,10 @@ function renderMensagens(items, { stickToBottom = true } = {}) {
                 </div>
             `;
         } else {
-            const textToShow = m.textoExibido ?? m.texto ?? "";
-            conteudo = `<div>${escapeHtml(textToShow)}</div>`;
+            const textToShow = chatMessageText(m);
+            conteudo = isPrivateCallMessage(m)
+                ? `<div class="privateCallNotice"><span class="privateCallIcon">${privateCallIcon}</span><span>${escapeHtml(textToShow)}</span></div>`
+                : `<div>${escapeHtml(textToShow)}</div>`;
         }
 
         const podeEditar = isMe && !foiApagada && tipo === "TEXTO";
@@ -1921,7 +1913,7 @@ function openCallOverlay(title, sub) {
     callOverlay.classList.add("show");
     callOverlay.setAttribute("aria-hidden", "false");
     document.body.classList.add("no-scroll");
-    if (callTitle) callTitle.textContent = title || "📹 Videochamada";
+    if (callTitle) callTitle.textContent = title || "Chamada privada";
     if (callSub) callSub.textContent = sub || "Conectando…";
 }
 
@@ -2091,7 +2083,10 @@ async function endCallLocal() {
 
         closeCallOverlay();
 
-        if (btnCall) btnCall.textContent = "📞";
+        if (btnCall) {
+            btnCall.innerHTML = `${privateCallIcon}<span class="lbl">Chamada privada</span>`;
+            btnCall.setAttribute("aria-label", "Iniciar chamada privada");
+        }
         if (chatStatus) chatStatus.textContent = "";
     } catch { }
 }
@@ -2139,14 +2134,15 @@ btnCall?.addEventListener("click", async () => {
         state.calleeReady = false;
         state.callerOfferSent = false;
 
-        openCallOverlay("📹 Videochamada", "Chamando…");
+        openCallOverlay("Chamada privada", "Chamando…");
 
         await ensurePeerAndMedia();
         joinRoomNow();
 
         state.callActive = true;
 
-        btnCall.textContent = "⛔";
+        btnCall.innerHTML = `${privateCallIcon}<span class="lbl">Encerrar chamada privada</span>`;
+        btnCall.setAttribute("aria-label", "Encerrar chamada privada");
         if (chatStatus) chatStatus.textContent = "";
     } catch (e) {
         if (isChatLockedError(e)) {
@@ -2230,6 +2226,7 @@ let audioChunks = [];
 let audioStream = null;
 let isRecordingAudio = false;
 let isAudioStarting = false;
+let audioGestureVersion = 0;
 let audioPressStartedAt = 0;
 let activeAudioPointerId = null;
 let audioWasCanceled = false;
@@ -2443,8 +2440,11 @@ async function iniciarGravacao(ev) {
 
     if (isRecordingAudio || isAudioStarting) return;
 
+    const gestureVersion = ++audioGestureVersion;
+    const conversationId = state.conversaId;
     try {
         isAudioStarting = true;
+        attachAudioDragListeners();
         activeAudioPointerId = ev?.pointerId ?? null;
         audioPressStartedAt = Date.now();
         audioWasCanceled = false;
@@ -2463,7 +2463,14 @@ async function iniciarGravacao(ev) {
             throw new Error("getUserMedia não suportado neste navegador");
         }
 
-        audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const captured = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (gestureVersion !== audioGestureVersion || conversationId !== state.conversaId || document.hidden) {
+            captured.getTracks().forEach((track) => track.stop());
+            if (gestureVersion === audioGestureVersion) cancelarGravacao();
+            return;
+        }
+        audioStream = captured;
+        audioPressStartedAt = Date.now();
 
         const mimeType = getSupportedAudioMimeType();
         mediaRecorder = mimeType
@@ -2496,6 +2503,7 @@ async function iniciarGravacao(ev) {
         }
     } catch (e) {
         console.error("Erro ao iniciar gravação:", e);
+        if (gestureVersion !== audioGestureVersion) return;
 
         stopAudioTracks();
         mediaRecorder = null;
@@ -2526,7 +2534,7 @@ async function iniciarGravacao(ev) {
 
         alert("Erro ao acessar microfone.");
     } finally {
-        isAudioStarting = false;
+        if (gestureVersion === audioGestureVersion) isAudioStarting = false;
     }
 }
 
@@ -2645,10 +2653,13 @@ function cancelarGravacao(ev) {
     if (ev?.pointerId != null && activeAudioPointerId != null && ev.pointerId !== activeAudioPointerId) {
         return;
     }
+    ++audioGestureVersion;
+    isAudioStarting = false;
     releaseAudioPointerCapture();
 
     if (!mediaRecorder) {
-        audioWasCanceled = false;
+        activeAudioPointerId = null;
+        audioWasCanceled = true;
         detachAudioDragListeners();
         resetAudioUI();
         return;
@@ -2709,11 +2720,12 @@ function handleAudioPointerMove(ev) {
 }
 
 function handleAudioPointerUp(ev) {
-    if (!isRecordingAudio) return;
+    if (!isRecordingAudio && !isAudioStarting) return;
     if (ev?.pointerId != null && activeAudioPointerId != null && ev.pointerId !== activeAudioPointerId) {
         return;
     }
 
+    if (isAudioStarting) { cancelarGravacao(ev); return; }
     const cancelThreshold = getAudioCancelThreshold();
     const canceledBySlide = audioCurrentDeltaX <= -cancelThreshold;
     const canceledByOldButton = isEventOverCancelButton(ev);
@@ -2725,7 +2737,7 @@ function handleAudioPointerUp(ev) {
     }
 }
 function handleAudioPointerCancel(ev) {
-    if (!isRecordingAudio) return;
+    if (!isRecordingAudio && !isAudioStarting) return;
     if (ev?.pointerId != null && activeAudioPointerId != null && ev.pointerId !== activeAudioPointerId) {
         return;
     }
