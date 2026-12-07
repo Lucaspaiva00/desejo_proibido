@@ -1,5 +1,5 @@
 import { apiFetch, logout } from "./api.js";
-import { mapDocument } from "./mapDocument.js";
+import { mapDocument, mapState } from "./mapDocument.js";
 
 const card = document.getElementById("card");
 const msg = document.getElementById("msg");
@@ -23,7 +23,13 @@ function renderPlaces() {
   const recent = document.getElementById('fRecentes'); recent.replaceChildren();
   if (recentPlaces.length) { const label = document.createElement('p'); label.textContent = 'Destinos recentes'; recent.append(label); }
   for (const place of recentPlaces) { const btn = document.createElement('button'); btn.className = 'btn btn-ghost'; btn.textContent = `${place.destino} · ${place.raioKm || 50} km`; btn.onclick = () => choosePlace(place); recent.append(btn); }
-  if (!placeMap.hidden) placeMap.srcdoc = mapDocument(destination?.latitude, destination?.longitude, Number(document.getElementById('fRaio').value), !!destination);
+  if (!placeMap.hidden) {
+    if (!placeMap.srcdoc) placeMap.srcdoc = mapDocument(destination?.latitude, destination?.longitude, Number(document.getElementById('fRaio').value), !!destination);
+    else syncPlaceMap();
+  }
+}
+function syncPlaceMap() {
+  placeMap.contentWindow?.postMessage(JSON.stringify(mapState(destination?.latitude, destination?.longitude, Number(document.getElementById('fRaio').value))), '*');
 }
 function choosePlace(place) {
   destination = { ...place, raioKm: place.raioKm || Number(document.getElementById('fRaio').value) };
@@ -33,7 +39,7 @@ function choosePlace(place) {
 }
 window.addEventListener('message', event => {
   if (event.source !== placeMap?.contentWindow) return;
-  try { const p = JSON.parse(event.data); if (p.type === 'destination' && Number.isFinite(p.latitude) && Math.abs(p.latitude) <= 90 && Number.isFinite(p.longitude) && Math.abs(p.longitude) <= 180) choosePlace({ latitude: p.latitude, longitude: p.longitude, destino: `Destino no mapa (${p.latitude.toFixed(2)}, ${p.longitude.toFixed(2)})` }); } catch {}
+  try { const p = JSON.parse(event.data); if (p.type === 'map-ready') { syncPlaceMap(); return; } if (p.type === 'destination' && Number.isFinite(p.latitude) && Math.abs(p.latitude) <= 90 && Number.isFinite(p.longitude) && Math.abs(p.longitude) <= 180) choosePlace({ latitude: p.latitude, longitude: p.longitude, destino: `Destino no mapa (${p.latitude.toFixed(2)}, ${p.longitude.toFixed(2)})` }); } catch {}
 });
 
 
@@ -608,9 +614,15 @@ document.getElementById('fBuscarDestino').onclick = async event => {
   } catch (e) { placeError(e.message || 'Busca indisponível. Escolha no mapa.'); }
   finally { btn.disabled = false; }
 };
-document.getElementById('fLocalAtual').onclick = () => {
+document.getElementById('fLocalAtual').onclick = event => {
   if (!navigator.geolocation) return placeError('Localização indisponível. Escolha uma cidade.');
-  navigator.geolocation.getCurrentPosition(p => choosePlace({ destino: 'Minha localização', latitude: p.coords.latitude, longitude: p.coords.longitude }), () => placeError('Permita a localização ou escolha no mapa.'), { timeout: 15000 });
+  const btn = event.currentTarget;
+  btn.disabled = true; btn.textContent = 'Localizando...'; placeError('');
+  const done = () => { btn.disabled = false; btn.textContent = 'Minha localização'; };
+  navigator.geolocation.getCurrentPosition(p => {
+    choosePlace({ destino: 'Minha localização', latitude: p.coords.latitude, longitude: p.coords.longitude }); done();
+  }, () => { placeError('Não foi possível obter a localização. Confira a permissão/GPS ou escolha uma cidade.'); done(); },
+    { timeout: 10000, maximumAge: 120000, enableHighAccuracy: false });
 };
 
 // Enter na busca
