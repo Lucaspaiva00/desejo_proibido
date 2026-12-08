@@ -73,3 +73,11 @@ Antes de ativar, executar `npm run recebimentos:verificar` na pasta `api/`. A co
 Cadastrar no painel Mercado Pago o Webhook de **pagamentos**: `https://desejoproibido.app/api/pagamentos/webhook/mercadopago`. Usar a assinatura secreta desse webhook em `MP_WEBHOOK_SECRET`. A URL não contém segredo e o antigo parâmetro `?secret=` não substitui a assinatura `x-signature`.
 
 O painel **Configurações → Recebimentos da empresa** mostra campos pendentes, empresa e CNPJ mascarado. Nunca retorna token ou chave PIX completa. Ativar somente depois de preencher/conferir os dados e realizar a validação de integração com a conta correta. Este pacote não ativou a VPS nem processou pagamentos reais.
+
+## Correção de compatibilidade do checkout — 08/12/2026
+
+O fluxo instalado antes da preparação CNPJ é reconhecido quando `MP_ENVIRONMENT`, `MP_COLLECTOR_ID`, `RECEBEDOR_CNPJ` e `RECEBEDOR_RAZAO_SOCIAL` estão todos ausentes. Nesse caso, o checkout usa a credencial existente e consulta a conta recebedora do token. A ausência de `PAGAMENTOS_HABILITADOS` não desliga uma integração já configurada. Um `false` explícito continua desativando; valores inválidos são rejeitados. Configuração CNPJ parcial continua sendo apontada como incompleta, sem fallback silencioso.
+
+Preservar o `.env` da VPS; NÃO copiar o modelo vazio por cima. O modo compatível requer `MP_ACCESS_TOKEN`, `MP_WEBHOOK_SECRET`, `APP_URL` e `WEB_URL` já existentes. Não trocar o token nem o recebedor para corrigir esse problema. Antes de reiniciar, executar `npm run recebimentos:verificar` em `api/`: o resultado não revela credenciais e não cria cobrança. Se existir uma desativação explícita ou configuração CNPJ parcial, verificar sua origem antes de mudar valores.
+
+No modo compatível, callbacks antigos autenticados pelo segredo existente continuam aceitos; cada pagamento é consultado na API e comparado à conta da credencial. Assinatura enviada e inválida nunca cai no método antigo. Configuração CNPJ mantém assinatura oficial obrigatória. Valor, moeda e crédito único continuam validados no banco.

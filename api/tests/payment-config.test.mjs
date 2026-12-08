@@ -25,3 +25,19 @@ test('assinatura oficial valida query/corpo e não aceita segredo antigo na URL'
  assert.throws(()=>assertWebhookSecret({...request,body:{data:{id:'456'}}}));assert.throws(()=>assertWebhookSecret({...request,headers:{}}));assert.throws(()=>assertWebhookSecret({headers:{},query:{secret:settings.MP_WEBHOOK_SECRET}}));
  delete process.env.MP_WEBHOOK_SECRET;assert.throws(()=>assertWebhookSecret(request),error=>error.statusCode===503);
 }));
+test('instalação anterior mantém checkout sem variáveis CNPJ; false explícito continua bloqueando',()=>withEnv(()=>{
+ for(const key of ['PAGAMENTOS_HABILITADOS','MP_ENVIRONMENT','MP_COLLECTOR_ID','RECEBEDOR_CNPJ','RECEBEDOR_RAZAO_SOCIAL'])delete process.env[key];
+ const cfg=assertCheckoutConfigured();assert.equal(cfg.legacy,true);assert.equal(cfg.enabled,true);
+ assert.equal(assertAccountIdentity({id:123}),'123');
+ assert.doesNotThrow(()=>assertPaymentReceiver({id:1,collector_id:123,live_mode:true},1,{id:123}));
+ assert.throws(()=>assertPaymentReceiver({id:1,collector_id:456,live_mode:true},1,{id:123}));
+ const req={query:{secret:settings.MP_WEBHOOK_SECRET},headers:{},body:{data:{id:'123'}}};
+ assert.equal(assertWebhookSecret(req),'123');
+ assert.throws(()=>assertWebhookSecret({...req,query:{secret:'incorrect'}}));
+ assert.throws(()=>assertWebhookSecret({...req,headers:{'x-signature':'invalid'}}));
+ process.env.PAGAMENTOS_HABILITADOS='false';assert.throws(assertCheckoutConfigured,/não ativados/);
+}));
+test('migração parcialmente preenchida não cai silenciosamente na compatibilidade',()=>withEnv(()=>{
+ for(const key of ['PAGAMENTOS_HABILITADOS','MP_ENVIRONMENT','MP_COLLECTOR_ID','RECEBEDOR_CNPJ','RECEBEDOR_RAZAO_SOCIAL'])delete process.env[key];
+ process.env.MP_COLLECTOR_ID='123';assert.equal(paymentConfig().legacy,false);assert.throws(assertCheckoutConfigured,/incompleta/);
+}));

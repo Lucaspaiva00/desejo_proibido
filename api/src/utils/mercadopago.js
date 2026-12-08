@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { paymentConfig } from './paymentConfig.js';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 // API/src/utils/mercadopago.js
 const MP_API = "https://api.mercadopago.com";
 
@@ -31,6 +32,17 @@ export function assertWebhookSecret(req) {
     const expected = process.env.MP_WEBHOOK_SECRET;
     if (!expected) throw Object.assign(new Error('Webhook não configurado'), { statusCode:503 });
     const signature = String(req.headers?.['x-signature'] || '');
+    // Preserve callbacks issued before the CNPJ migration. Invalid signed requests
+    // never downgrade to the previous authentication method.
+    if (!signature && paymentConfig().legacy) {
+        const received = String(req.query?.secret || '');
+        const equal = timingSafeEqual(createHash('sha256').update(received).digest(), createHash('sha256').update(expected).digest());
+        const id = String(req.query?.['data.id'] || req.body?.data?.id || req.body?.id || req.query?.id || '');
+        if (!received || !equal || !/^\d+$/.test(id)) throw Object.assign(new Error('Assinatura inválida'), { statusCode:401 });
+        if (req.body?.data?.id != null && String(req.body.data.id) !== id) throw Object.assign(new Error('Recurso assinado não corresponde ao corpo'), { statusCode:401 });
+        return id;
+    }
+
     const parts = Object.fromEntries(signature.split(',').map(part => part.trim().split('=')));
     const resourceId = String(req.query?.['data.id'] || '').toLowerCase();
     const requestId = String(req.headers?.['x-request-id'] || '');
@@ -100,7 +112,7 @@ export async function mpGetPayment(mpPaymentId) {
 }
 
 export async function mpGetAccount() {
-    const response = await fetch('https://api.mercadolibre.com/users/me', { headers:{ Authorization:`Bearer ${env('MP_ACCESS_TOKEN')}` }, signal:AbortSignal.timeout(15000) });
+    const response = await fetch(`${MP_API}/users/me`, { headers:{ Authorization:`Bearer ${env('MP_ACCESS_TOKEN')}` }, signal:AbortSignal.timeout(15000) });
     if (!response.ok) throw Object.assign(new Error('Não foi possível conferir a conta recebedora.'), { statusCode:503 });
     return response.json();
 }

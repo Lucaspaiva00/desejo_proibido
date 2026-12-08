@@ -1,5 +1,5 @@
 // src/controllers/pagamentos.controller.js
-import { assertCheckoutConfigured, assertPaymentReceiver, assertAccountIdentity } from "../utils/paymentConfig.js";
+import { assertCheckoutConfigured, assertPaymentReceiver, assertAccountIdentity, paymentConfig } from "../utils/paymentConfig.js";
 import { prisma } from "../prisma.js";
 import {
     assertWebhookSecret,
@@ -50,7 +50,7 @@ export async function checkoutCreditos(req, res) {
         if (!pack) return res.status(404).json({ error: "Pacote inválido" });
 
         const config = assertCheckoutConfigured();
-        assertAccountIdentity(await mpGetAccount());
+        const receiverId = assertAccountIdentity(await mpGetAccount());
         await ensureWallet(usuarioId);
 
         const pagamento = await prisma.pagamento.create({
@@ -65,7 +65,7 @@ export async function checkoutCreditos(req, res) {
             },
         });
 
-        const notificationUrl = `${apiBaseUrl().replace(/\/$/, '')}/api/pagamentos/webhook/mercadopago`;
+        const notificationUrl = `${apiBaseUrl().replace(/\/$/, '')}/api/pagamentos/webhook/mercadopago${config.legacy ? '?secret=' + encodeURIComponent(process.env.MP_WEBHOOK_SECRET) : ''}`;
 
         const pref = await mpCreatePreference({
             pagamentoId: pagamento.id,
@@ -79,7 +79,7 @@ export async function checkoutCreditos(req, res) {
             },
         });
 
-        if (String(pref.collector_id) !== config.collectorId) throw Object.assign(new Error('Conta recebedora divergente.'), { statusCode:503 });
+        if (String(pref.collector_id) !== receiverId) throw Object.assign(new Error('Conta recebedora divergente.'), { statusCode:503 });
         await prisma.pagamento.update({
             where: { id: pagamento.id },
             data: { mpOrderId: pref.id },
@@ -128,7 +128,8 @@ export async function webhookMercadoPago(req, res) {
         const mpPaymentId = assertWebhookSecret(req);
         const mpPay = await mpGetPayment(mpPaymentId);
 
-        assertPaymentReceiver(mpPay, mpPaymentId);
+        const receiverAccount = paymentConfig().legacy ? await mpGetAccount() : undefined;
+        assertPaymentReceiver(mpPay, mpPaymentId, receiverAccount);
         const internalPaymentId = mpPay.external_reference; // Pagamento.id
         const mpStatus = mpPay.status; // approved, pending, rejected, cancelled...
 
