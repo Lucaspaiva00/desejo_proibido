@@ -15,7 +15,7 @@ async function checkout(){const r=await request('/pagamentos/checkout','POST',{p
 const approved=(id,reference)=>({id,external_reference:reference,collector_id:123,live_mode:true,status:'approved',transaction_amount:0.5,currency_id:'BRL'});
 before(async()=>{
  Object.assign(process.env,{PAGAMENTOS_HABILITADOS:'true',MP_ENVIRONMENT:'production',MP_ACCESS_TOKEN:'local-dummy-not-a-credential',MP_WEBHOOK_SECRET:secret,MP_COLLECTOR_ID:'123',RECEBEDOR_CNPJ:'12345678000100',RECEBEDOR_RAZAO_SOCIAL:'Empresa fictícia de teste',APP_URL:'https://example.invalid',WEB_URL:'https://example.invalid'});
- globalThis.fetch=async(address,options)=>{const url=new URL(String(address));if(url.hostname==='api.mercadolibre.com')return Response.json({id:accountId,identification:{type:'CNPJ',number:'12345678000100'}});if(url.hostname==='api.mercadopago.com'){
+ globalThis.fetch=async(address,options)=>{const url=new URL(String(address));if(url.hostname==='api.mercadopago.com' && url.pathname==='/users/me')return Response.json({id:accountId,identification:{type:'CNPJ',number:'12345678000100'}});if(url.hostname==='api.mercadopago.com'){
   if(url.pathname==='/checkout/preferences'){lastPreference=JSON.parse(options.body);return Response.json({id:'pref-test',collector_id:123,init_point:'https://example.invalid/pay'});}
   if(url.pathname.startsWith('/v1/payments/')){paymentCalls++;const id=url.pathname.split('/').pop();return payments.has(id)?Response.json(payments.get(id)):Response.json({}, {status:404});}
  }throw new Error('Nenhuma chamada real de pagamento permitida neste teste.');};
@@ -43,4 +43,27 @@ test('pagamento pendente não libera créditos; aprovado concorrente/repetido cr
  const id=await checkout(),providerId='301';payments.set(providerId,{...approved(providerId,id),status:'pending'});assert.equal((await notify(providerId)).status,200);assert.equal((await prisma.wallet.findUnique({where:{userId:user.id}})).saldoCreditos,0);
  payments.set(providerId,approved(providerId,id));const replies=await Promise.all([notify(providerId),notify(providerId)]);assert.deepEqual(replies.map(r=>r.status),[200,200]);assert.equal((await notify(providerId)).status,200);
  assert.equal((await prisma.wallet.findUnique({where:{userId:user.id}})).saldoCreditos,100);assert.equal(await prisma.walletTx.count({where:{userId:user.id,origem:'MERCADO_PAGO',refId:id}}),1);assert.equal((await prisma.pagamento.findUnique({where:{id}})).status,'PAID');
+});
+test('configuração anterior abre checkout e callback antigo credita uma vez, sempre validando provedor/recebedor',async()=>{
+ const saved={...process.env};
+ try {
+  for(const key of ['PAGAMENTOS_HABILITADOS','MP_ENVIRONMENT','MP_COLLECTOR_ID','RECEBEDOR_CNPJ','RECEBEDOR_RAZAO_SOCIAL'])delete process.env[key];
+  const before=(await prisma.wallet.findUnique({where:{userId:user.id}})).saldoCreditos;
+  const id=await checkout(),providerId='401';
+  assert.equal(new URL(lastPreference.notification_url).searchParams.get('secret'),secret);
+  payments.set(providerId,approved(providerId,id));
+  const callback=(query,headers={})=>request('/pagamentos/webhook/mercadopago?'+query,'POST',{data:{id:providerId}},headers);
+  assert.equal((await callback('secret=wrong')).status,401);
+  assert.equal((await callback('secret='+secret,{'x-signature':'invalid'})).status,401);
+  payments.set(providerId,{...approved(providerId,id),collector_id:456});
+  assert.equal((await callback('secret='+secret)).status,422);
+  assert.equal((await prisma.wallet.findUnique({where:{userId:user.id}})).saldoCreditos,before);
+  payments.set(providerId,approved(providerId,id));
+  const replies=await Promise.all([callback('secret='+secret),callback('secret='+secret)]);
+  assert.deepEqual(replies.map(r=>r.status),[200,200]);
+  assert.equal((await prisma.wallet.findUnique({where:{userId:user.id}})).saldoCreditos,before+100);
+  assert.equal(await prisma.walletTx.count({where:{userId:user.id,refId:id}}),1);
+ } finally {
+  for(const key of Object.keys(process.env))if(!(key in saved))delete process.env[key];Object.assign(process.env,saved);
+ }
 });
