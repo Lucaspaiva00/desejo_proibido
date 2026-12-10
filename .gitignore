@@ -1,0 +1,6 @@
+# Private API configuration, credential backups and atomic write files.
+.env
+.env.*
+**/.env
+**/.env.*
+!**/.env.example
