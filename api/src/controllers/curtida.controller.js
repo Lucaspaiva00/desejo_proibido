@@ -139,3 +139,15 @@ export async function listarCurtidos(req, res) {
         return res.status(500).json({ erro: "Erro ao carregar curtidos" });
     }
 }
+
+// Remove only the authenticated user's outgoing like. Existing messages remain.
+export async function retirarCurtida(req, res) {
+    const deUsuarioId = req.usuario?.id;
+    const { paraUsuarioId } = req.params;
+    if (!deUsuarioId) return res.status(401).json({ erro: "Não autenticado" });
+    if (!paraUsuarioId || paraUsuarioId === deUsuarioId) return res.status(400).json({ erro: "Perfil inválido" });
+    try {
+        await prisma.curtida.deleteMany({ where: { deUsuarioId, paraUsuarioId } });
+        return res.json({ ok: true });
+    } catch { return res.status(500).json({ erro: "Não foi possível retirar a curtida." }); }
+}
