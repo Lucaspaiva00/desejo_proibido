@@ -14,6 +14,8 @@ export async function presentearCreditos(req, res) {
 
         const valorNumerico = Number(valor);
 
+        if (!remetenteId) return res.status(401).json({ error: "Não autenticado" });
+
         // validações
         if (!destinatarioId) {
             return res.status(400).json({
@@ -21,7 +23,7 @@ export async function presentearCreditos(req, res) {
             });
         }
 
-        if (!Number.isFinite(valorNumerico) || valorNumerico <= 0) {
+        if (!Number.isSafeInteger(valorNumerico) || valorNumerico <= 0) {
             return res.status(400).json({
                 error: "Valor inválido"
             });
@@ -39,63 +41,39 @@ export async function presentearCreditos(req, res) {
                 id: destinatarioId
             },
             select: {
-                id: true
+                id: true,
+                ativo: true
             }
         });
 
-        if (!destinatario) {
+        if (!destinatario || !destinatario.ativo) {
             return res.status(404).json({
                 error: "Usuário não encontrado"
             });
         }
 
-        // garante wallets
-        await prisma.wallet.upsert({
-            where: { userId: remetenteId },
-            update: {},
-            create: {
-                userId: remetenteId,
-                saldoCreditos: 0
-            }
-        });
+        const bloqueio = await prisma.bloqueio.findFirst({ where: { OR: [
+            { deUsuarioId: remetenteId, paraUsuarioId: destinatarioId },
+            { deUsuarioId: destinatarioId, paraUsuarioId: remetenteId },
+        ] } });
+        if (bloqueio) return res.status(403).json({ error: "Não é possível enviar créditos para este usuário." });
 
-        await prisma.wallet.upsert({
-            where: { userId: destinatarioId },
-            update: {},
-            create: {
-                userId: destinatarioId,
-                saldoCreditos: 0
-            }
+        // Atomic insertion avoids competing upserts creating the same recipient wallet.
+        await prisma.wallet.createMany({
+            data: [{ userId: remetenteId, saldoCreditos: 0 }, { userId: destinatarioId, saldoCreditos: 0 }],
+            skipDuplicates: true,
         });
 
         // transaction
         const result = await prisma.$transaction(async (tx) => {
 
-            const walletRemetente = await tx.wallet.findUnique({
-                where: {
-                    userId: remetenteId
-                }
+            // Compare and debit in one write: concurrent sends cannot overdraw.
+            const debito = await tx.wallet.updateMany({
+                where: { userId: remetenteId, saldoCreditos: { gte: valorNumerico } },
+                data: { saldoCreditos: { decrement: valorNumerico } },
             });
-
-            const saldoAtual =
-                Number(walletRemetente?.saldoCreditos || 0);
-
-            if (saldoAtual < valorNumerico) {
-                throw new Error("Saldo insuficiente");
-            }
-
-            // debita remetente
-            const remetenteWallet =
-                await tx.wallet.update({
-                    where: {
-                        userId: remetenteId
-                    },
-                    data: {
-                        saldoCreditos: {
-                            decrement: valorNumerico
-                        }
-                    }
-                });
+            if (!debito.count) throw new Error("Saldo insuficiente");
+            const remetenteWallet = await tx.wallet.findUnique({ where: { userId: remetenteId } });
 
             // credita destinatário
             await tx.wallet.update({
@@ -181,8 +159,8 @@ export async function presentearCreditos(req, res) {
 
         console.error(e);
 
-        return res.status(500).json({
-            error: e.message || "Erro interno"
+        return res.status(e.message === "Saldo insuficiente" ? 400 : 500).json({
+            error: e.message === "Saldo insuficiente" ? "Saldo insuficiente" : "Não foi possível enviar créditos"
         });
     }
 }
