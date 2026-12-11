@@ -140,3 +140,23 @@ test('áudio exige liberação do destinatário e dois toques simultâneos cobra
   await request(b, `/mensagens/${id}/desbloquear`, 'POST', {});
   assert.equal((await prisma.wallet.findUnique({ where: { userId: b.id } })).saldoCreditos, 40);
 });
+
+test('foto não vaza pela miniatura ou encaminhamento e só cobra uma vez', async () => {
+  const sent = await request(a, '/mensagens/foto','POST',{conversaId:chat.id,mediaPath:'test/privada.jpg', custoMoedas:0});
+  assert.equal(sent.status,201);
+  const id = sent.data.id;
+  const list = async user => (await request(user, '/conversas/'+chat.id+'/mensagens')).data.mensagens.find(m=>m.id===id);
+  assert.ok((await list(a)).mediaUrl);
+  const locked = await list(b);
+  assert.equal(locked.locked,true);
+  assert.equal(locked.custoMoedas,10);
+  assert.ok(!JSON.stringify(locked).includes('privada.jpg'));
+  const path = '/mensagens/'+id;
+  assert.equal((await request(b,path+'/midia')).data.thumbUrl,null);
+  assert.equal((await request(b,'/mensagens/encaminhar','POST',{mensagemId:id,conversaIdDestino:chat.id})).status,403);
+  await prisma.wallet.update({where:{userId:b.id},data:{saldoCreditos:30}});
+  const responses = await Promise.all([1,2].map(()=>request(b,path+'/desbloquear','POST',{})));
+  assert.deepEqual(responses.map(r=>r.status),[200,200]);
+  assert.equal((await prisma.wallet.findUnique({where:{userId:b.id}})).saldoCreditos,20);
+  assert.ok((await list(b)).mediaUrl);
+});

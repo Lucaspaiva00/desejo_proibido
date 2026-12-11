@@ -1,6 +1,6 @@
 // src/controllers/busca.controller.js
 import { prisma } from "../prisma.js";
-import { destination, distanceKm as distanciaKm, normalizePreferences, normalizePlaces } from "../services/searchLocation.js";
+import { destination, distanceKm as distanciaKm, normalizePreferences, searchCities } from "../services/searchLocation.js";
 
 function toStr(v) {
     return v == null ? "" : String(v);
@@ -267,11 +267,7 @@ export async function buscarDestinos(req, res) {
     const cached = placeCache.get(q.toLowerCase());
     if (cached && cached.until > Date.now()) return res.json({ data: cached.data });
     try {
-        const url = new URL('/api/', process.env.GEOCODING_URL || 'https://photon.komoot.io');
-        url.searchParams.set('q', q); url.searchParams.set('limit', '6');
-        const result = await fetch(url, { signal: AbortSignal.timeout(8000), headers: { 'User-Agent': 'DesejoProibido/1.0 destination-search' } });
-        if (!result.ok) throw new Error('provider');
-        const data = normalizePlaces(await result.json());
+        const data = await searchCities(q);
         if (placeCache.size >= 300) placeCache.delete(placeCache.keys().next().value);
         placeCache.set(q.toLowerCase(), { data, until: Date.now() + 300000 });
         return res.json({ data });

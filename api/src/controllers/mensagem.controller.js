@@ -153,7 +153,7 @@ export async function enviarMensagem(req, res) {
 export async function enviarFoto(req, res) {
     try {
         const userId = req.usuario.id;
-        const { conversaId, mediaPath, thumbPath, custoMoedas } = req.body || {};
+        const { conversaId, mediaPath, thumbPath } = req.body || {};
 
         if (!conversaId) return res.status(400).json({ erro: "conversaId é obrigatório" });
         if (!mediaPath) return res.status(400).json({ erro: "mediaPath é obrigatório (Cloudinary publicId.format)" });
@@ -177,7 +177,8 @@ export async function enviarFoto(req, res) {
         }
 
         const idiomaOriginal = String(req.usuario?.idioma || "pt").toLowerCase();
-        const custo = Number.isFinite(Number(custoMoedas)) ? Number(custoMoedas) : DEFAULT_FOTO_UNLOCK_COST;
+        const custo = DEFAULT_FOTO_UNLOCK_COST;
+        if (!Number.isSafeInteger(custo) || custo <= 0) return res.status(503).json({ erro: "Custo de foto indisponível" });
 
         const msg = await prisma.mensagem.create({
             data: {
@@ -384,7 +385,7 @@ export async function obterMidia(req, res) {
                     tipo: "FOTO",
                     locked: true,
                     custoMoedas: Number(m.custoMoedas || 0),
-                    thumbUrl,
+                    thumbUrl: null,
                 });
             }
 
@@ -459,6 +460,10 @@ export async function encaminharMidia(req, res) {
         });
         if (!convOrigem || !assertParteDaConversa(convOrigem, userId)) {
             return res.status(403).json({ erro: "Sem acesso à conversa de origem" });
+        }
+
+        if (m.autorId !== userId && !(await alreadyUnlockedMedia(userId, m.id))) {
+            return res.status(403).json({ erro: "Desbloqueie a mídia antes de encaminhar." });
         }
 
         const convDestino = await prisma.conversa.findUnique({

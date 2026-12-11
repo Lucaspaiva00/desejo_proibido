@@ -67,7 +67,7 @@ function splitPath(p) {
 /**
  * ✅ Mapeia mensagem p/ front
  * - TEXTO: tradução
- * - FOTO: thumbUrl sempre; mediaUrl só se autor OU desbloqueou
+ * - FOTO: thumbUrl e mediaUrl só se autor OU desbloqueou
  * - AUDIO: audioUrl só se autor OU desbloqueou
  * - APAGADA: retorna placeholder sem mídia
  */
@@ -171,7 +171,7 @@ async function mapMensagemParaUsuario(m, idiomaDestino, viewerId) {
         textoOriginal: original,
         idiomaOriginal,
         textoExibido,
-        thumbUrl,
+        thumbUrl: locked ? null : thumbUrl,
         mediaUrl,
         audioUrl,
         locked,

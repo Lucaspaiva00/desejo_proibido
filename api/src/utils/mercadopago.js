@@ -116,3 +116,17 @@ export async function mpGetAccount() {
     if (!response.ok) throw Object.assign(new Error('Não foi possível conferir a conta recebedora.'), { statusCode:503 });
     return response.json();
 }
+
+export async function verificarPix() {
+    const response = await fetch(MP_API + '/v1/payment_methods', {
+        headers: { Authorization: 'Bearer ' + env('MP_ACCESS_TOKEN') },
+        signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) throw new Error('Consulta de meios indisponível');
+    const pix = (await response.json()).find(method => method.id === 'pix');
+    if (!pix) return 'Pix não listado para esta credencial.';
+    const min = pix.min_allowed_amount;
+    return 'Pix: ' + (pix.status === 'active' ? 'ativo' : 'status ' + pix.status) +
+        (min != null ? '. Valor mínimo informado: R$ ' + Number(min).toFixed(2).replace('.', ',') : '. Mínimo não informado') +
+        '. A exibição depende do checkout.';
+}

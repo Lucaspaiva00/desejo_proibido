@@ -34,3 +34,38 @@ export function normalizePlaces(data) {
     return { latitude, longitude, destino: [...new Set([p.name, p.city, p.state, p.country].filter(Boolean))].join(', ') };
   }).filter(p => Number.isFinite(p.latitude) && Number.isFinite(p.longitude) && Math.abs(p.latitude) <= 90 && Math.abs(p.longitude) <= 180).slice(0, 6);
 }
+
+const fold = s => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').trim().toLowerCase();
+const pt = new Intl.DisplayNames(['pt-BR'], { type: 'region', fallback: 'none' });
+const region = code => /^[A-Z]{2}$/.test(code) ? pt.of(code) : undefined;
+
+export async function searchCities(query, request = fetch) {
+  const parts = query.split(',').map(v => v.trim()).filter(Boolean);
+  const country = parts.length === 2 ? fold(parts[1]) : '';
+  const signal = AbortSignal.timeout(8000);
+  async function lookup(text) {
+    const url = new URL('/api/', process.env.GEOCODING_URL || 'https://photon.komoot.io');
+    url.searchParams.set('q', text);
+    url.searchParams.set('limit', '30');
+    for (const type of ['city','town','village','municipality','country']) url.searchParams.append('osm_tag', 'place:' + type);
+    const result = await request(url, { signal, headers: { 'User-Agent': 'DesejoProibido/1.0 destination-search' } });
+    if (!result.ok) throw new Error('provider');
+    const features = [];
+    for (const f of (await result.json()).features || []) {
+      const p = f.properties || {};
+      const code = String(p.countrycode || '').toUpperCase();
+      const local = region(code);
+      if (p.osm_key === 'highway' || ['street','house','locality','district'].includes(p.type)) continue;
+      if (country && ![local, code, p.country].some(v => fold(v) === country)) continue;
+      features.push({...f, properties:{...p, country: local || p.country}});
+    }
+    const exact = features.filter(f => fold(f.properties.name) === fold(parts[0]));
+    const list = normalizePlaces({ features: exact.length ? exact : features });
+    return list.filter((v,i) => list.findIndex(x => x.latitude === v.latitude && x.longitude === v.longitude) === i);
+  }
+  const results = await lookup(query);
+  if (results.length || !country) return results;
+  // Some Photon indexes only recognize the local name.
+  const city = fold(parts[0]) === 'zurique' && ['suica','switzerland','ch'].includes(country) ? 'Zürich' : parts[0];
+  return lookup(city);
+}
