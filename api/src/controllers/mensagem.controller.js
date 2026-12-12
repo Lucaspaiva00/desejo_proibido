@@ -16,8 +16,8 @@ import { maskContacts } from "../utils/antiContato.js";
 const DEFAULT_FOTO_UNLOCK_COST = Number(process.env.FOTO_UNLOCK_COST || 10);
 const DEFAULT_AUDIO_UNLOCK_COST = Number(process.env.AUDIO_UNLOCK_COST || 10);
 
-// ✅ custo por mensagem TEXTO
-const MSG_SEND_COST = Number(process.env.MSG_SEND_COST || 5);
+// Tarifa fixa por texto, independente da configuração antiga da VPS.
+const MSG_SEND_COST = 1;
 
 // ============================
 // Helpers locais
@@ -114,18 +114,16 @@ export async function enviarMensagem(req, res) {
         await ensureWallet(userId);
         const idiomaOriginal = String(req.usuario?.idioma || "pt").toLowerCase();
         const msg = await prisma.$transaction(async (tx) => {
-            if (MSG_SEND_COST > 0) {
-                const debit = await tx.wallet.updateMany({
-                    where: { userId, saldoCreditos: { gte: MSG_SEND_COST } },
-                    data: { saldoCreditos: { decrement: MSG_SEND_COST } },
-                });
-                if (debit.count !== 1) {
-                    const error = new Error("Saldo insuficiente para enviar mensagem.");
-                    error.code = "SALDO_INSUFICIENTE";
-                    throw error;
-                }
-                await tx.walletTx.create({ data: { userId, tipo: "DEBIT", origem: "MSG_SEND", valor: MSG_SEND_COST, refId: conversaId } });
+            const debit = await tx.wallet.updateMany({
+                where: { userId, saldoCreditos: { gte: MSG_SEND_COST } },
+                data: { saldoCreditos: { decrement: MSG_SEND_COST } },
+            });
+            if (debit.count !== 1) {
+                const error = new Error("Saldo insuficiente para enviar mensagem.");
+                error.code = "SALDO_INSUFICIENTE";
+                throw error;
             }
+            await tx.walletTx.create({ data: { userId, tipo: "DEBIT", origem: "MSG_SEND", valor: MSG_SEND_COST, refId: conversaId } });
             const mensagem = await tx.mensagem.create({ data: {
                 conversaId, autorId: userId, tipo: "TEXTO", texto: textoLimpo,
                 textoOriginal: textoLimpo, idiomaOriginal,

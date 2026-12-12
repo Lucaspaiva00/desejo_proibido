@@ -26,7 +26,7 @@ after(async()=>{stop?.();for(const socket of sockets)socket.disconnect();if(io)a
 test('envia com asteriscos, armazena sem contato original e destinatário recebe texto protegido',async()=>{
  const sent=await request(a,'/mensagens','POST',{conversaId:chat.id,texto:'Olá, meu telefone é 19998193895. Até mais!'});
  assert.equal(sent.status,201);assert.equal(sent.data.texto,'Olá, meu telefone é ***********. Até mais!');assert.equal(sent.data.textoOriginal,sent.data.texto);
- const stored=await prisma.mensagem.findUnique({where:{id:sent.data.id}});assert.equal(stored.textoOriginal,sent.data.texto);assert.equal(sent.data.msgCost,5);
+ const stored=await prisma.mensagem.findUnique({where:{id:sent.data.id}});assert.equal(stored.textoOriginal,sent.data.texto);assert.equal(sent.data.msgCost,1);
  const received=await request(b,`/conversas/${chat.id}/mensagens`);const row=received.data.mensagens.find(m=>m.id===sent.data.id);assert.equal(row.textoExibido,sent.data.texto);assert.ok(!JSON.stringify(row).includes('19998193895'));
 });
 test('edição mascara contato e invalida tradução antiga',async()=>{

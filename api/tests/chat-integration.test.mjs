@@ -48,7 +48,12 @@ test('duas contas: abertura individual, envio, recebimento, resposta e leitura',
   assert.equal((await request(b, `/conversas/${chat.id}/status`)).data.chatLiberado, false);
   const sent = await request(a, '/mensagens', 'POST', { conversaId: chat.id, texto: 'Olá, tudo bem?' });
   assert.equal(sent.status, 201);
-  assert.equal(sent.data.saldoCreditos, 85);
+  assert.equal(sent.data.saldoCreditos, 89);
+  assert.equal(sent.data.msgCost, 1);
+  const debits = await prisma.walletTx.findMany({
+    where: { userId: a.id, origem: 'MSG_SEND', refId: chat.id, tipo: 'DEBIT' },
+  });
+  assert.deepEqual(debits.map(d => d.valor), [1]);
   assert.equal((await request(b, '/conversas')).data[0].naoLidas, 2);
   const received = await request(b, `/conversas/${chat.id}/mensagens`);
   assert.equal(received.status, 200);
@@ -108,13 +113,13 @@ test('falha ao gravar mensagem desfaz o débito e o lançamento financeiro', asy
 });
 
 test('envios simultâneos não gastam o mesmo saldo mais de uma vez', async () => {
-  await prisma.wallet.update({ where: { userId: a.id }, data: { saldoCreditos: 5 } });
+  await prisma.wallet.update({ where: { userId: a.id }, data: { saldoCreditos: 1 } });
   const count = await prisma.mensagem.count({ where: { conversaId: chat.id } });
   const responses = await Promise.all(Array.from({ length: 4 }, () => request(a, '/mensagens', 'POST', {
     conversaId: chat.id, texto: 'Envio simultâneo',
   })));
   assert.equal(responses.filter((r) => r.status === 201).length, 1);
-  assert.equal(responses.filter((r) => r.status === 402).length, 3);
+  assert.equal(responses.filter((r) => r.status === 402 && r.data.custo === 1).length, 3);
   assert.equal((await prisma.wallet.findUnique({ where: { userId: a.id } })).saldoCreditos, 0);
   assert.equal(await prisma.mensagem.count({ where: { conversaId: chat.id } }), count + 1);
 });
